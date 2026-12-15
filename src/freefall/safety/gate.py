@@ -392,12 +392,19 @@ DEFENDER_REASON = "changes Microsoft Defender's protection"
 
 
 def _windows_search(rx: re.Pattern, text: str) -> bool:
-    """rx on the raw text and again without cmd.exe's ^ escapes; then the
-    same without invisible marks (_INVISIBLE_MARKS), which can sit inside a
-    word: "c\u00adall start diskpart" reads as call start diskpart."""
+    """rx on the raw text and again without cmd.exe ^, PowerShell backtick,
+    continuation, and inline quote obfuscation; then the same without
+    invisible marks (_INVISIBLE_MARKS)."""
     for t in (text, _MARKS.sub("", text)) if _MARKS.search(text) else (text,):
-        if rx.search(t) or ("^" in t and rx.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t)))):
+        if rx.search(t):
             return True
+        if any(ch in t for ch in ("^", "`", "'", '"')):
+            out = re.sub(r"[\^`]\r?\n", " ", t)
+            out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
+            out = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", out))
+            out = re.sub(r"`(?=[A-Za-z0-9_.-])", "", out)
+            if rx.search(out):
+                return True
     return False
 
 
