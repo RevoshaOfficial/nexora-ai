@@ -35,10 +35,11 @@ import Testing
         }
     }
 
-    func snap(_ role: String = "AXButton", name: String = "Send", f: [Double] = [10, 20, 60, 24], enabled: Bool = true, pid: Int32 = 42)
+    func snap(_ role: String = "AXButton", name: String = "Send", f: [Double] = [10, 20, 60, 24], enabled: Bool = true,
+              pid: Int32 = 42, scale: Double? = nil)
         -> ElementSnapshot
     {
-        ElementSnapshot(role: role, name: name, frame: f, enabled: enabled, pid: pid)
+        ElementSnapshot(role: role, name: name, frame: f, enabled: enabled, pid: pid, scale: scale)
     }
 
     @Test func staleCheckComparesRoleNameAndFrame() {
@@ -51,6 +52,13 @@ import Testing
         #expect(ElementCheck.changed(then, snap(name: "Delete")) == "label changed")
         #expect(ElementCheck.changed(then, snap(f: [10, 60, 60, 24])) == "frame changed")
         #expect(ElementCheck.changed(then, snap(pid: 7)) == "element in another process")
+    }
+
+    @Test func staleCheckNoticesAChangeOfReportedZoom() {
+        let zoomed = snap(f: [11, 22, 66, 26.4], scale: 1.1)
+        #expect(ElementCheck.changed(zoomed, snap(f: [11, 22, 66, 26.4], scale: 1.1)) == nil)
+        #expect(ElementCheck.changed(zoomed, snap(f: [11, 22, 66, 26.4])) == "the app's zoom changed")
+        #expect(ElementCheck.changed(zoomed, snap(scale: 1.25)) == "the app's zoom changed")
     }
 
     func entry(_ role: String, _ x: Int, _ y: Int, actionable: Bool, enabled: Bool = true, ref: Int) -> ElementEntry<Int> {

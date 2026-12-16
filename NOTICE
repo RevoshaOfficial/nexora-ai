@@ -1,0 +1,27 @@
+Freefall
+Copyright 2026 the Freefall contributors
+
+This product includes software adapted from PauliBot
+(https://github.com/cybopal/PauliBot), Copyright 2026 CyboPal,
+licensed under the Apache License, Version 2.0. A copy of that license is in
+LICENSES/Apache-2.0.txt.
+
+The adapted parts, and what they were taken from:
+
+  app/Sources/FreefallCore/ContentScale.swift
+      The geometry of the UI-zoom proof: an app that zooms its own interface
+      reports Accessibility frames shrunk towards the screen origin, and the
+      content root that proves the factor is found by comparing it with its
+      window.
+
+  app/Sources/FreefallClient/ClickCheck.swift
+      The pre-click occlusion check: whether a dialog, a popover or a menu of
+      the same app covers the element the click would land on.
+
+  app/Sources/FreefallClient/TextInjection.swift
+      The paste-then-restore strategy for text that applications drop when it
+      arrives as synthetic Unicode events, and the guard that puts the user's
+      own clipboard back afterwards.
+
+The adapted files say so in their headers. Everything else in this repository
+is under the MIT license in LICENSE.

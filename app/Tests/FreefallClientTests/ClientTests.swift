@@ -124,6 +124,10 @@ import Testing
         // In front for the first two checks, then another app comes forward.
         var checks = 0
         let (e, poster) = privateDrive(front: { checks += 1; return checks <= 2 ? 42 : 999 })
+        // The Unicode-chunk path: a long run of text on one keyboard batch.
+        // (Text past the paste threshold takes the one-chord paste path instead;
+        // PasteTypingTests covers that one.)
+        e.textInjectionPolicy.enabled = false
         let long = String(repeating: "abcdefghij", count: 40)  // several unicode chunks
         let out = e.execute(.type(text: long), mapping: nil)
         #expect(!out.ok && out.error == Executor.targetChanged)
