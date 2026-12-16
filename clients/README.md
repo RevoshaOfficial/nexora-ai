@@ -44,9 +44,11 @@ freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--
 freefall-linux --check
 ```
 
-`--check` prints what this session offers (screen capture, a stop shortcut,
-the AT-SPI bus, drive input) and which modes run, with the reason for each
-one that does not. It only asks: no picker, no stream, no shortcut binding.
+`--check` prints what this session offers (screen capture, app window
+capture, a stop shortcut, the AT-SPI bus, drive input) and which modes run,
+with the reason for each one that does not. It only asks: no picker, no
+stream, no shortcut binding. On Wayland it also checks that the portal
+accepts the app id `freefall`.
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
 `--max-width N` (320 to 7680) sets another cap. A vision model on this
