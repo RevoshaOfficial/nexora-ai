@@ -909,6 +909,8 @@ public final class Executor {
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
             if out.ok { out.cursor = center }
             return out
+        case .selectElement(_, let option):
+            return selectOption(option, node: node, center: center)
         default:
             return fail("bad_command: not an element command")
         }

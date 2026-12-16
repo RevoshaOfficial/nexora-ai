@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "select", "routines"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "blocked_target"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -137,6 +137,7 @@
       "required": ["mode", "modes"],
       "additionalProperties": false,
       "properties": {
+        "api": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "The wire protocol major version this client speaks (x-version). Absent from older clients: the brain reads it as 1. A mismatch is answered with an error event (client_outdated or server_outdated) and close code 4005."},
         "client": {"type": "string", "maxLength": 128},
         "displays": {"type": "array", "items": {"$ref": "#/$defs/Display"}},
         "modes": {"type": "array", "items": {"enum": ["dry-run", "background", "drive", "guide"]}},

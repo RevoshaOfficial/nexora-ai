@@ -42,6 +42,10 @@ pub struct Display {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCreate {
+    /// Wire protocol major version the client speaks; absent from older
+    /// clients, which the brain reads as 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

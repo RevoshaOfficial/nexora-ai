@@ -154,6 +154,7 @@ impl<T: Transport> Client<T> {
             displays[..=index].rotate_right(1);
         }
         let create = SessionCreate {
+            api: Some(1),
             client: self.cfg.client_name.clone(),
             displays,
             modes,

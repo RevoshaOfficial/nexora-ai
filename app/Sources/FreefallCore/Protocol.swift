@@ -105,6 +105,9 @@ public enum InputMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct SessionCreate: Codable, Equatable, Sendable {
+    /// The protocol major version the client speaks; absent from an older
+    /// client, which the brain reads as 1.
+    public var api: Int?
     public var client: String
     public var displays: [DisplayInfo]
     public var modes: [String]
@@ -122,6 +125,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
                 capture: CaptureMode = .defaultMode, confirmations: Bool = true,
                 capabilities: [String]? = Freefall.capabilities) {
+        self.api = Freefall.apiVersion
         self.client = client
         self.displays = displays
         self.modes = mode == .dryRun ? ["dry-run"] : ["dry-run", mode.rawValue]
@@ -691,12 +695,14 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
 
 public enum Freefall {
     public static let version = "0.2.0"
+    /// The wire protocol major version this client speaks (session.create.api).
+    public static let apiVersion = 1
     public static let clientName = "Freefall.app/0.2"
     /// Value put in kCGEventSourceUserData on every event Freefall posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "select"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

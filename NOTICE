@@ -27,5 +27,9 @@ The adapted parts, and what they were taken from:
       The automatic gain control and peak limiter presets for microphone
       audio, adapted from PauliBot's VoiceAudio.swift.
 
+  app/Sources/FreefallCore/OptionMatch.swift
+      Matching the option a model names against the choices a pop-up button,
+      menu button or combo box lists, including Chinese numerals and durations.
+
 The adapted files say so in their headers. Everything else in this repository
 is under the MIT license in LICENSE.

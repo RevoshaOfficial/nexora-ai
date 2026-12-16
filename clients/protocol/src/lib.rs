@@ -180,6 +180,10 @@ pub struct DisplayInfo {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SessionCreate {
+    /// Wire protocol major version the client speaks; absent from older
+    /// clients, which the brain reads as 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api: Option<u32>,
     pub client: String,
     pub displays: Vec<DisplayInfo>,
     pub modes: Vec<Mode>,

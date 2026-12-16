@@ -16,6 +16,8 @@ import Testing
         // The brain's canonical quoting (Python `quote`) round-trips.
         #expect(cmd(#"type #7 "a \"b\"\n""#) == .typeElement(n: 7, text: "a \"b\"\n"))
         #expect(cmd("focus #1") == .focusElement(n: 1))
+        #expect(cmd(#"select #4 "5 分钟""#) == .selectElement(n: 4, option: "5 分钟"))
+        #expect(cmd(#"select #4 "5 分钟""#)?.verb == "select" && cmd(#"select #4 "5 分钟""#)?.element == 4)
         #expect(cmd("press #12")?.element == 12 && cmd("press return")?.element == nil)
         #expect(cmd("press #2")?.isMutating == true && cmd("focus #2")?.isMutating == true)
         #expect(cmd("press #2")?.point == nil)  // no coordinates: never planned as pointer events
@@ -23,6 +25,10 @@ import Testing
         #expect(rejected("rightclick #2") != nil)
         #expect(rejected("type #1 Jev") != nil)
         #expect(rejected("focus 3") != nil)
+        #expect(rejected("select #4") != nil)
+        #expect(rejected("select #4 五分钟") != nil)
+        #expect(rejected("select #4 \"\"") != nil)
+        #expect(cmd(#"select #4 "x""#)?.isMutating == true)
         #expect(rejected("press #0") != nil)
         #expect(CommandParser.parse("Focus on the field") == nil)  // prose
         #expect(cmd(##"type "#1 hi""##) == .type(text: "#1 hi"))  // plain typing is unchanged
@@ -30,7 +36,7 @@ import Testing
 
     @Test func elementCommandsPlanNoOSEvents() throws {
         var held = HeldState()
-        for c in [Command.pressElement(n: 1), .typeElement(n: 1, text: "x"), .focusElement(n: 1)] {
+        for c in [Command.pressElement(n: 1), .typeElement(n: 1, text: "x"), .focusElement(n: 1), .selectElement(n: 1, option: "x")] {
             #expect(try EventPlanner.plan(c, mapping: nil, held: &held).isEmpty)
         }
     }

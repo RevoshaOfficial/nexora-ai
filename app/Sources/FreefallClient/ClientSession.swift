@@ -763,7 +763,9 @@ public final class ClientSession {
     func handle(_ env: Envelope) {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
-        guard mayTalk || env.type == EventType.sessionCreated else { return }
+        // An error before session.created still reaches the app: a protocol
+        // mismatch is reported that way and then the socket is closed.
+        guard mayTalk || env.type == EventType.sessionCreated || env.type == EventType.error else { return }
         switch env.type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
