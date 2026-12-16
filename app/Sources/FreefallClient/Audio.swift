@@ -145,6 +145,11 @@ public final class MicStreamer {
     public private(set) var running = false
     /// Core Audio device to open; nil = the system default input.
     public var deviceID: UInt32?
+    /// Gain and limiter preset applied to every microphone buffer before it is
+    /// chunked and sent. `.standard` lifts quiet speech; `.off` leaves the
+    /// samples untouched.
+    public var enhancement: VoiceEnhancement = .standard
+    private var agc = AgcLimiter()
 
     public init() {}
 
@@ -160,6 +165,7 @@ public final class MicStreamer {
         }
         let fmt = input.outputFormat(forBus: 0)
         converter = PCMConverter(from: fmt)
+        agc.reset()
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
         do {
             try engine.start()
@@ -183,7 +189,13 @@ public final class MicStreamer {
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
         if converter == nil { converter = PCMConverter(from: buf.format) }
-        guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
+        guard var samples = converter?.convert(buf), !samples.isEmpty else { return }
+        // Quiet speech is lifted before it is chunked: the recognizer hears a
+        // comfortable level, and a noisy room is not boosted when no one is
+        // speaking (the noise floor in AgcLimiter keeps the gain at 1 there).
+        if let config = AgcLimiter.config(for: enhancement) {
+            agc.process(&samples, config: config)
+        }
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }
     }

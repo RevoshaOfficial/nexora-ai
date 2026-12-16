@@ -23,5 +23,9 @@ The adapted parts, and what they were taken from:
       arrives as synthetic Unicode events, and the guard that puts the user's
       own clipboard back afterwards.
 
+  app/Sources/FreefallClient/AudioEnhancement.swift
+      The automatic gain control and peak limiter presets for microphone
+      audio, adapted from PauliBot's VoiceAudio.swift.
+
 The adapted files say so in their headers. Everything else in this repository
 is under the MIT license in LICENSE.
