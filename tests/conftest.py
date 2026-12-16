@@ -37,6 +37,7 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_chatgpt_provider.py::test_relative_empty_and_current_folder_path_entries_never_run": "PATH lookup differs on Windows (the current folder and PATHEXT)",
     "tests/test_chatgpt_provider.py::test_shell_attempt_from_stub_fails_closed": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_signed_out_codex_fails_with_the_sign_in_hint": POSIX_UID,
+    "tests/test_chatgpt_provider.py::test_signing_in_after_a_signed_out_start_works_without_a_restart": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_stub_process_round_trip_is_locked_down_on_the_wire": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_usual_install_folders_win_over_earlier_path_folders": POSIX_UID,
     # tests/test_config_errors.py

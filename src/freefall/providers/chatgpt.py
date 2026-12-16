@@ -647,6 +647,11 @@ async def shared_client(
         client = CodexClient(transport)
         try:
             await client.start()
+            # The sign-in is read once, when the app-server starts. A signed-out
+            # one is not kept, so the next request starts a fresh one and picks
+            # up a `codex login` made since, without restarting Freefall.
+            if not client.account:
+                raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
             await verify_no_mcp(client, disabled_mcp_servers(argv))
         except BaseException:
             await client.close()
@@ -736,10 +741,7 @@ class ChatGPTProvider:
         argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
-        client = await shared_client(argv, self.workdir, self._factory)
-        if not client.account:
-            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
-        return client
+        return await shared_client(argv, self.workdir, self._factory)
 
     async def warm(self) -> None:
         """Start the shared app-server now (no thread, no turn, nothing sent

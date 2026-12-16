@@ -696,6 +696,25 @@ def test_signed_out_codex_fails_with_the_sign_in_hint(codex, monkeypatch):
         collect(provider_for(codex))
 
 
+def test_signing_in_after_a_signed_out_start_works_without_a_restart(codex):
+    codex.mode("signed-out")
+    p = provider_for(codex)
+
+    async def go():
+        try:
+            for _ in range(2):
+                with pytest.raises(ProviderError, match="not signed in"):
+                    await p.warm()
+            codex.mode("lines")  # the user runs `codex login`
+            return "".join([c async for c in p.stream(MSGS)])
+        finally:
+            await chatgpt.close_all()
+
+    assert asyncio.run(go()) == 'press cmd+t\ndone "opened a new Safari tab"\n'
+    # each signed-out app-server is stopped, not kept: one per attempt
+    assert sum(1 for e in codex.entries() if e.get("argv", [None])[0] == "app-server") == 3
+
+
 def test_shell_attempt_from_stub_fails_closed(codex, monkeypatch):
     codex.mode("shell")
     with pytest.raises(ProviderError, match="commandExecution"):
