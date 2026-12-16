@@ -79,9 +79,7 @@ def test_fill_replaces_once():
 
 
 def test_fill_names_the_app():
-    assert DRAFT.fill({}) == (
-        "Work only in TextEdit. If it is not on screen, say so and stop.\n" + DRAFT.instructions
-    )
+    assert DRAFT.fill({}) == ("Work only in TextEdit. If it is not on screen, say so and stop.\n" + DRAFT.instructions)
 
 
 def test_missing_and_unknown_blanks_are_named():
