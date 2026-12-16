@@ -15,13 +15,14 @@ import secrets
 import struct
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from .dispatch import DryRunOnly, MissingKey
-from .session import Session
+from .session import ClientEventError, Session, log
 
 
 def socket_path(port):
@@ -70,6 +71,9 @@ class Hub:
                     await s.emit("error", code="dry_run_only", message=str(exc))
                 except MissingKey as exc:
                     await s.emit("error", code="missing_key", message=str(exc))
+                except ClientEventError as exc:
+                    log(f"Rejected client event: {exc}")
+                    await s.emit("error", code="bad_event", message=str(exc))
                 except (
                     ValueError,
                     TypeError,
@@ -80,12 +84,10 @@ class Hub:
                     SyntaxError,
                     struct.error,
                     OSError,
-                ):
-                    await s.emit(
-                        "error",
-                        code="bad_event",
-                        message="Invalid event or busy session",
-                    )
+                ) as exc:
+                    frame = traceback.extract_tb(exc.__traceback__, limit=-1)[0]
+                    log(f"Rejected client event: {type(exc).__name__} in {Path(frame.filename).name}:{frame.lineno}")
+                    await s.emit("error", code="bad_event", message="Invalid client event. See the brain log for details.")
         except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError):
             await ws.close(1008, "invalid session.create or missing consent")
         except ConnectionClosed:

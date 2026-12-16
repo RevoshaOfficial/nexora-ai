@@ -11,14 +11,24 @@ publish.workspace = true
 name = "freefall-linux"
 path = "src/main.rs"
 
+[[bin]]
+name = "freefall-kde"
+path = "src/bin/freefall_kde.rs"
+
 [features]
 # Wayland capture through PipeWire. Needs libpipewire-0.3 and clang at build
 # time, so it is off for plain builds (and for the cross check on macOS); the
 # Linux CI job and the AppImage turn it on.
 pipewire = ["dep:pipewire"]
+# Native Fedora KDE Plasma 6 desktop experience: Wayland zwlr_layer_shell_v1
+# transparent Companion/Draw overlay (wayland-client + cairo + pangocairo) and
+# native GTK3/WebKit2GTK Control Center window.
+kde = []
 
 [dependencies]
 freefall-client-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 # Pure Rust JPEG encoder (no C library), used on every OS so it is tested on macOS.
 jpeg-encoder = "=0.6.1"
 
@@ -26,10 +36,6 @@ jpeg-encoder = "=0.6.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 # X11 (window list, root and Composite capture, Damage, XTest, XInput2), pure Rust.
 x11rb = { version = "=0.13.2", default-features = false, features = ["composite", "damage", "randr", "xinput", "xtest"] }
-# AT-SPI and the xdg-desktop-portal over D-Bus, pure Rust, blocking API.
+# AT-SPI, xdg-desktop-portal, KDE StatusNotifierItem, and Secret Service over D-Bus, pure Rust.
 zbus = { version = "=5.13.2", default-features = false, features = ["blocking-api", "async-io"] }
 pipewire = { version = "=0.9.2", optional = true }
-serde.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true

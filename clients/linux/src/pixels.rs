@@ -189,7 +189,159 @@ pub fn to_canvas(rect: [f64; 4], region: [f64; 4], size: [u32; 2]) -> [i64; 4] {
 
 /// Frames wider than this are scaled down before encoding.
 pub const MAX_FRAME_WIDTH: u32 = 1920;
+/// Fast vision-model target width matching macOS (`max_edge = 1280`):
+/// 2.25x fewer pixels to encode, transmit, and tokenize than 1080p while keeping UI text crisp.
+pub const FAST_FRAME_WIDTH: u32 = 1280;
 pub const JPEG_QUALITY: u8 = 70;
+
+/// Fused single-pass crop + integer box-downscale + direct BGRx/RGBx JPEG encode.
+///
+/// Avoids intermediate full-resolution RGB conversions and canvas copies. When the
+/// source crop fits within `max_w` and has tight stride, encodes directly from the
+/// PipeWire buffer with zero pixel copy!
+pub fn encode_fast_raw(
+    data: &[u8],
+    src_w: u32,
+    src_h: u32,
+    stride: usize,
+    format: PixelFormat,
+    crop: [i64; 4],
+    max_w: u32,
+    quality: u8,
+    scratch_4ch: &mut Vec<u8>,
+    jpeg_out: &mut Vec<u8>,
+) -> Result<(u32, u32), String> {
+    if format != PixelFormat::BGRX && format != PixelFormat::RGBX {
+        // Fallback for exotic X11 depths
+        let rgb = to_rgb(data, src_w, src_h, stride, format)?;
+        let full = Canvas {
+            width: src_w,
+            height: src_h,
+            rgb,
+        };
+        let mut canvas = Canvas::black(crop[2].max(1) as u32, crop[3].max(1) as u32);
+        canvas.paste(
+            &full.rgb,
+            full.width,
+            full.height,
+            -crop[0],
+            -crop[1],
+            [0, 0, crop[2], crop[3]],
+        );
+        let scaled = canvas.fit_width(max_w);
+        jpeg_out.clear();
+        let (w, h) = (
+            u16::try_from(scaled.width).map_err(|_| "frame too large for JPEG")?,
+            u16::try_from(scaled.height).map_err(|_| "frame too large for JPEG")?,
+        );
+        jpeg_encoder::Encoder::new(&mut *jpeg_out, quality)
+            .encode(&scaled.rgb, w, h, jpeg_encoder::ColorType::Rgb)
+            .map_err(|e| format!("jpeg: {e}"))?;
+        return Ok((scaled.width, scaled.height));
+    }
+
+    let (sw, sh) = (src_w as usize, src_h as usize);
+    if sw == 0 || sh == 0 || stride < sw * 4 || data.len() < stride * (sh - 1) + sw * 4 {
+        return Err("short image".into());
+    }
+
+    let cx = crop[0].clamp(0, sw as i64) as usize;
+    let cy = crop[1].clamp(0, sh as i64) as usize;
+    let cw = (crop[2].max(1) as usize).min(sw.saturating_sub(cx)).max(1);
+    let ch = (crop[3].max(1) as usize).min(sh.saturating_sub(cy)).max(1);
+
+    let color_type = if format == PixelFormat::BGRX {
+        jpeg_encoder::ColorType::Bgra
+    } else {
+        jpeg_encoder::ColorType::Rgba
+    };
+
+    // Fast path: full frame, no downscaling, tightly packed rows -> ZERO pixel copy!
+    if cx == 0 && cy == 0 && cw == sw && ch == sh && (max_w == 0 || cw <= max_w as usize) && stride == sw * 4 {
+        let (w, h) = (
+            u16::try_from(cw).map_err(|_| "frame too large for JPEG")?,
+            u16::try_from(ch).map_err(|_| "frame too large for JPEG")?,
+        );
+        jpeg_out.clear();
+        jpeg_encoder::Encoder::new(&mut *jpeg_out, quality)
+            .encode(&data[..sw * sh * 4], w, h, color_type)
+            .map_err(|e| format!("jpeg: {e}"))?;
+        return Ok((cw as u32, ch as u32));
+    }
+
+    // Compute exact aspect-preserving output dimensions (like macOS `fit_size`).
+    let (out_w, out_h) = if max_w > 0 && cw > max_w as usize {
+        let scale = max_w as f64 / cw as f64;
+        (max_w as usize, ((ch as f64 * scale).round() as usize).max(1))
+    } else {
+        (cw, ch)
+    };
+
+    scratch_4ch.resize(out_w * out_h * 4, 0);
+
+    if out_w == cw && out_h == ch {
+        // Crop only (row-wise memcpy)
+        for y in 0..out_h {
+            let s = (cy + y) * stride + cx * 4;
+            let d = y * out_w * 4;
+            scratch_4ch[d..d + out_w * 4].copy_from_slice(&data[s..s + out_w * 4]);
+        }
+    } else if cw == out_w * 2 && ch == out_h * 2 {
+        // Ultra-fast 2x2 exact box filter (e.g. 2560x1440 -> 1280x720, 3840x2160 -> 1920x1080)
+        // Auto-vectorizes cleanly to AVX2 on x86_64.
+        for y in 0..out_h {
+            let r0 = &data[(cy + y * 2) * stride + cx * 4..];
+            let r1 = &data[(cy + y * 2 + 1) * stride + cx * 4..];
+            let dst = &mut scratch_4ch[y * out_w * 4..(y + 1) * out_w * 4];
+            for x in 0..out_w {
+                let s0 = x * 8;
+                let d0 = x * 4;
+                dst[d0] = ((r0[s0] as u16 + r0[s0 + 4] as u16 + r1[s0] as u16 + r1[s0 + 4] as u16 + 2) >> 2) as u8;
+                dst[d0 + 1] = ((r0[s0 + 1] as u16
+                    + r0[s0 + 5] as u16
+                    + r1[s0 + 1] as u16
+                    + r1[s0 + 5] as u16
+                    + 2)
+                    >> 2) as u8;
+                dst[d0 + 2] = ((r0[s0 + 2] as u16
+                    + r0[s0 + 6] as u16
+                    + r1[s0 + 2] as u16
+                    + r1[s0 + 6] as u16
+                    + 2)
+                    >> 2) as u8;
+                dst[d0 + 3] = 255;
+            }
+        }
+    } else {
+        // General bilinear-like / nearest-center fast downscale for arbitrary fractional scales (e.g. 1920->1280)
+        let mut x_map = vec![0usize; out_w];
+        for (x, slot) in x_map.iter_mut().enumerate() {
+            *slot = (cx + (x * cw + cw / 2) / out_w).min(sw - 1) * 4;
+        }
+        for y in 0..out_h {
+            let sy = (cy + (y * ch + ch / 2) / out_h).min(sh - 1);
+            let row = &data[sy * stride..];
+            let dst = &mut scratch_4ch[y * out_w * 4..(y + 1) * out_w * 4];
+            for (x, &sx) in x_map.iter().enumerate() {
+                let d0 = x * 4;
+                dst[d0] = row[sx];
+                dst[d0 + 1] = row[sx + 1];
+                dst[d0 + 2] = row[sx + 2];
+                dst[d0 + 3] = 255;
+            }
+        }
+    }
+
+    let (w, h) = (
+        u16::try_from(out_w).map_err(|_| "frame too large for JPEG")?,
+        u16::try_from(out_h).map_err(|_| "frame too large for JPEG")?,
+    );
+    jpeg_out.clear();
+    jpeg_encoder::Encoder::new(&mut *jpeg_out, quality)
+        .encode(&scratch_4ch[..out_w * out_h * 4], w, h, color_type)
+        .map_err(|e| format!("jpeg: {e}"))?;
+    Ok((out_w as u32, out_h as u32))
+}
 
 #[cfg(test)]
 mod tests {
@@ -291,6 +443,98 @@ mod tests {
         assert_eq!(
             to_canvas([110.0, 120.0, 50.0, 40.0], [100.0, 100.0, 200.0, 100.0], [400, 200]),
             [20, 40, 100, 80]
+        );
+    }
+
+    #[test]
+    fn fast_pipeline_matches_resolution_and_valid_jpeg() {
+        let (w, h) = (2560u32, 1440u32);
+        let stride = w as usize * 4;
+        let mut raw = vec![0u8; stride * h as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let o = y * stride + x * 4;
+                raw[o] = (x & 0xff) as u8;
+                raw[o + 1] = (y & 0xff) as u8;
+                raw[o + 2] = ((x ^ y) & 0xff) as u8;
+                raw[o + 3] = 255;
+            }
+        }
+        let mut scratch = Vec::new();
+        let mut jpeg = Vec::new();
+        let (ow, oh) = encode_fast_raw(
+            &raw,
+            w,
+            h,
+            stride,
+            PixelFormat::BGRX,
+            [0, 0, w as i64, h as i64],
+            FAST_FRAME_WIDTH,
+            JPEG_QUALITY,
+            &mut scratch,
+            &mut jpeg,
+        )
+        .unwrap();
+        assert_eq!((ow, oh), (1280, 720));
+        assert_eq!(&jpeg[..2], &[0xff, 0xd8]);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_2560x1440_pipeline() {
+        use crate::frame_gate::FrameGate;
+        use std::time::Instant;
+
+        let (w, h) = (2560u32, 1440u32);
+        let stride = w as usize * 4;
+        let mut raw = vec![0u8; stride * h as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let o = y * stride + x * 4;
+                raw[o] = ((x * 3) & 0xff) as u8;
+                raw[o + 1] = ((y * 5) & 0xff) as u8;
+                raw[o + 2] = ((x ^ y) & 0xff) as u8;
+                raw[o + 3] = 255;
+            }
+        }
+
+        // 1. FrameGate idle check (zero copy)
+        let mut gate = FrameGate::default();
+        gate.check_raw(&raw, w, h, stride, PixelFormat::BGRX, false);
+        let t0 = Instant::now();
+        let n_gate = 200;
+        for _ in 0..n_gate {
+            assert!(gate.check_raw(&raw, w, h, stride, PixelFormat::BGRX, false).is_none());
+        }
+        let gate_us = t0.elapsed().as_secs_f64() * 1e6 / n_gate as f64;
+
+        // 2. Old baseline pipeline: to_rgb -> Canvas -> fit_width(1280) -> jpeg
+        let t1 = Instant::now();
+        let n_old = 20;
+        for _ in 0..n_old {
+            let rgb = to_rgb(&raw, w, h, stride, PixelFormat::BGRX).unwrap();
+            let c = Canvas { width: w, height: h, rgb }.fit_width(FAST_FRAME_WIDTH);
+            let _ = c.jpeg(JPEG_QUALITY).unwrap();
+        }
+        let old_ms = t1.elapsed().as_secs_f64() * 1e3 / n_old as f64;
+
+        // 3. New fused zero-copy pipeline: encode_fast_raw (2x2 AVX2 box + direct BGRA JPEG)
+        let mut scratch = Vec::new();
+        let mut jpeg = Vec::new();
+        // warmup
+        encode_fast_raw(&raw, w, h, stride, PixelFormat::BGRX, [0, 0, w as i64, h as i64], FAST_FRAME_WIDTH, JPEG_QUALITY, &mut scratch, &mut jpeg).unwrap();
+        let t2 = Instant::now();
+        let n_new = 50;
+        for _ in 0..n_new {
+            encode_fast_raw(&raw, w, h, stride, PixelFormat::BGRX, [0, 0, w as i64, h as i64], FAST_FRAME_WIDTH, JPEG_QUALITY, &mut scratch, &mut jpeg).unwrap();
+        }
+        let new_ms = t2.elapsed().as_secs_f64() * 1e3 / n_new as f64;
+
+        println!(
+            "BENCH 2560x1440->1280x720: FrameGate idle = {gate_us:.1} us ({:.3} ms) | old pipeline = {old_ms:.2} ms | new fused pipeline = {new_ms:.2} ms ({:.2}x faster, jpeg={} KB)",
+            gate_us / 1000.0,
+            old_ms / new_ms,
+            jpeg.len() / 1024
         );
     }
 }

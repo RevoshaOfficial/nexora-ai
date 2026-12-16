@@ -559,8 +559,9 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
     assert offline == []
 
 
-def test_live_mode_is_refused_while_voice_stays_on_the_mac():
-    from freefall.server.session import Session
+@pytest.mark.parametrize("stt", ["whisper-local", "whisper:small"])
+def test_live_mode_is_refused_while_voice_stays_local(stt):
+    from freefall.server.session import LiveStartError, Session
 
     class WS:
         sent = []
@@ -569,10 +570,11 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
             self.sent.append(json.loads(msg))
 
     async def run():
-        s = Session(Config(stt="whisper-local", live_provider="gemini-live:gemini-4-live"), ws=WS())
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        s = Session(Config(stt=stt, live_provider="gemini-live:gemini-4-live"), ws=WS())
+        with pytest.raises(LiveStartError, match="local transcription is enabled"):
             await s.live_start()
         assert s.live is None
+        await s.close()
         return WS.sent
 
     sent = asyncio.run(run())
@@ -598,14 +600,16 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
         assert task and s.job is not None
         await s.job  # no frame here, so it stops with a plain error; it never reaches a model
         assert s.live is None
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
-            await s.receive(json.dumps({"type": "live.start", "data": {}}))
+        await s.receive(json.dumps({"type": "live.start", "data": {}}))
         assert s.live is None
+        await s.close()
         return WS.sent
 
     sent = asyncio.run(run())
     assert not any(e["type"] == "live.state" and e["data"].get("on") for e in sent)
-    assert [e for e in sent if e["type"] == "live.state"][-1]["data"]["on"] is False
+    live_events = [e["data"] for e in sent if e["type"] == "live.state"]
+    assert len(live_events) == 1
+    assert live_events[0]["on"] is False and "local transcription is enabled" in live_events[0]["error"]
 
 
 I18N = Path(__file__).resolve().parents[1] / "docs" / "i18n"  # dev repo only, not exported

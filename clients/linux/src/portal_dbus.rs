@@ -1,10 +1,10 @@
-//! Wayland backends over xdg-desktop-portal (Linux only): ScreenCast capture
-//! (frames from PipeWire), RemoteDesktop input for drive mode, and the
-//! GlobalShortcuts stop shortcut.
-//!
-//! Never run on real Linux by its author: cross-checked from macOS. Needs a
-//! portal backend (GNOME, KDE, wlroots, Hyprland) and, for frames, the
-//! `pipewire` feature.
+//! Wayland backends over xdg-desktop-portal (Linux / Fedora KDE Plasma 6):
+//! - ScreenCast capture (PipeWire, persistent `restore_token`, `FrameGate` change detection,
+//!   zero-copy fused downscale + direct BGRx/RGBx JPEG encoding)
+//! - RemoteDesktop drive-mode input via direct `libei` EIS (`ConnectToEIS`, <0.2 ms)
+//!   with seamless D-Bus `Notify*` fallback and full `Held` release tracking
+//! - GlobalShortcuts v2 for Stop (`Meta+Esc`), Push-to-Talk (`Ctrl+Space` Activated/Deactivated),
+//!   and Clear Drawings (`Meta+Shift+Esc`).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -12,18 +12,21 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use zbus::blocking::Connection;
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 
+use crate::eis::EisClient;
+use crate::frame_gate;
 use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
-use crate::pixels::{self, Canvas, PixelFormat};
+use crate::pixels::{self, PixelFormat};
 use crate::portal::{self, DESTINATION, OBJECT, Stream};
+use crate::portal_tokens;
 
 fn e<E: std::fmt::Display>(err: E) -> String {
     format!("portal: {err}")
@@ -37,10 +40,10 @@ pub struct Portal {
     tokens: u32,
 }
 
-/// A portal method call itself (not the user's answer) must not hang.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a Response may take: the user may be looking at a picker.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
+/// ScreenCast / RemoteDesktop `persist_mode = 2`: persist until explicitly revoked.
+const PERSIST_REVOCABLE: u32 = 2;
 
 impl Portal {
     pub fn connect() -> Result<Portal, String> {
@@ -57,8 +60,6 @@ impl Portal {
         format!("freefall_{}_{}", std::process::id(), self.tokens)
     }
 
-    /// Call a portal method that answers through a Request object, and wait
-    /// for its Response (the user may be looking at a dialog).
     fn request<B>(
         &self,
         iface: &str,
@@ -85,8 +86,6 @@ impl Portal {
             .cache_properties(CacheProperties::No)
             .build()
             .map_err(e)?;
-        // Subscribe before the call so the Response can not be missed; wait
-        // for it on a helper thread so a portal that never answers times out.
         let mut responses = proxy.receive_signal("Response").map_err(e)?;
         let (answer, answered) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -133,11 +132,15 @@ impl Portal {
         Self::session_handle(&r)
     }
 
-    /// Start a screencast (and, for drive mode, remote input in the same
-    /// session). Shows the compositor's picker.
+    /// Start a screencast (and, for drive mode, remote input + EIS in the same
+    /// session). Uses persistent `restore_token` so KDE Plasma remembers approval
+    /// across restarts without repeating dialogs.
     pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
+        let store_key = portal_tokens::token_key(private, remote);
+        let saved_token = portal_tokens::load_token(store_key);
+
         let session = self.create_session(if remote { RD } else { SC })?;
         let handle = ObjectPath::from(&session);
         if remote {
@@ -145,27 +148,66 @@ impl Portal {
             let mut o = Options::new();
             o.insert("handle_token", Value::from(token.as_str()));
             o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
-            self.request(RD, "SelectDevices", &token, &(&handle, o))?;
+            o.insert("persist_mode", Value::from(PERSIST_REVOCABLE));
+            if let Some(ref rt) = saved_token {
+                o.insert("restore_token", Value::from(rt.as_str()));
+            }
+            if self.request(RD, "SelectDevices", &token, &(&handle, o)).is_err() {
+                // Retry without persist_mode/restore_token for older portal backends.
+                let token = self.token();
+                let mut o = Options::new();
+                o.insert("handle_token", Value::from(token.as_str()));
+                o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
+                self.request(RD, "SelectDevices", &token, &(&handle, o))?;
+            }
         }
-        let token = self.token();
-        let mut o = Options::new();
-        o.insert("handle_token", Value::from(token.as_str()));
-        o.insert("types", Value::from(portal::source_type(private)));
-        o.insert("multiple", Value::from(false));
-        o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
-            // Some backends do not offer an embedded cursor: ask without it.
-            let token = self.token();
+
+        let sc_select = |this: &mut Self, with_cursor: bool, with_persist: bool| -> Result<(), String> {
+            let token = this.token();
             let mut o = Options::new();
             o.insert("handle_token", Value::from(token.as_str()));
             o.insert("types", Value::from(portal::source_type(private)));
             o.insert("multiple", Value::from(false));
-            self.request(SC, "SelectSources", &token, &(&handle, o))?;
+            if with_cursor {
+                o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
+            }
+            if with_persist && !remote {
+                o.insert("persist_mode", Value::from(PERSIST_REVOCABLE));
+                if let Some(ref rt) = saved_token {
+                    o.insert("restore_token", Value::from(rt.as_str()));
+                }
+            }
+            this.request(SC, "SelectSources", &token, &(&handle, o)).map(|_| ())
+        };
+
+        if sc_select(&mut self, true, true).is_err()
+            && sc_select(&mut self, false, true).is_err()
+            && sc_select(&mut self, true, false).is_err()
+        {
+            sc_select(&mut self, false, false)?;
         }
+
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
-        let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
+        let results = match self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o)) {
+            Ok(r) => r,
+            Err(err) => {
+                // If a saved restore_token became stale, clear it so the next try shows a fresh picker.
+                if saved_token.is_some() {
+                    portal_tokens::clear_token(store_key);
+                }
+                return Err(err);
+            }
+        };
+
+        // Save new restore_token returned by KWin/portal for silent reuse next launch.
+        if let Some(val) = results.get("restore_token")
+            && let Value::Str(rt) = &**val
+        {
+            portal_tokens::save_token(store_key, rt.as_str());
+        }
+
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
@@ -184,11 +226,29 @@ impl Portal {
             .body()
             .deserialize()
             .map_err(e)?;
+
+        // Try direct ConnectToEIS on RemoteDesktop v2 (KWin 6.6 supports it natively!).
+        let eis_fd = if remote {
+            self.conn
+                .call_method(
+                    Some(DESTINATION),
+                    OBJECT,
+                    Some(RD),
+                    "ConnectToEIS",
+                    &(&handle, Options::new()),
+                )
+                .ok()
+                .and_then(|reply| reply.body().deserialize::<OwnedFd>().ok())
+        } else {
+            None
+        };
+
         Ok(PortalSession {
             conn: self.conn,
             handle: session,
             stream,
             fd: Some(fd),
+            eis_fd,
         })
     }
 }
@@ -228,8 +288,6 @@ fn parse_streams(v: &Value) -> Vec<Stream> {
     out
 }
 
-/// BindShortcuts results: `shortcuts` is `a(sa{sv})`; each id with its
-/// `trigger_description` (empty when the compositor gives none).
 fn parse_shortcuts(v: &Value) -> Vec<(String, String)> {
     let v = if let Value::Value(inner) = v { &**inner } else { v };
     let Value::Array(items) = v else { return Vec::new() };
@@ -261,6 +319,8 @@ pub struct PortalSession {
     pub stream: Stream,
     /// The PipeWire remote; taken by the frame source.
     pub fd: Option<OwnedFd>,
+    /// Optional EIS Unix socket fd from `RemoteDesktop.ConnectToEIS`.
+    pub eis_fd: Option<OwnedFd>,
 }
 
 impl PortalSession {
@@ -295,7 +355,7 @@ impl Drop for PortalSession {
 
 // ------------------------------------------------------------------ frames
 
-/// The newest frame PipeWire delivered.
+/// The newest frame PipeWire delivered (already gated by `FrameGate`).
 #[derive(Debug, Clone)]
 pub struct RawFrame {
     pub width: u32,
@@ -303,18 +363,29 @@ pub struct RawFrame {
     pub stride: usize,
     pub format: PixelFormat,
     pub data: Vec<u8>,
+    pub changed_rect: Option<[i64; 4]>,
 }
 
 pub trait FrameSource {
     fn latest(&self) -> Option<RawFrame>;
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn wait_next(&self, _last_seen: u64, _timeout: Duration) -> Option<RawFrame> {
+        self.latest()
+    }
 }
 
-/// Capture over a portal stream.
+/// Capture over a portal stream with zero-copy fused downscale + direct BGRx/RGBx JPEG.
 pub struct PortalCapture {
     session: Rc<PortalSession>,
     frames: Box<dyn FrameSource>,
-    /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    last_gen: u64,
+    last_changed: Option<[i64; 4]>,
+    scratch_4ch: Vec<u8>,
+    jpeg_buf: Vec<u8>,
+    max_width: u32,
 }
 
 impl PortalCapture {
@@ -323,6 +394,11 @@ impl PortalCapture {
             session,
             frames,
             target,
+            last_gen: 0,
+            last_changed: None,
+            scratch_4ch: Vec::new(),
+            jpeg_buf: Vec::with_capacity(256 * 1024),
+            max_width: pixels::FAST_FRAME_WIDTH,
         }
     }
 
@@ -332,7 +408,6 @@ impl PortalCapture {
 
     fn bounds(&self) -> Option<[f64; 4]> {
         let b = self.session.stream.bounds(self.frame_size())?;
-        // A window stream is its own display: origin at 0,0.
         Some(if self.target.is_some() {
             [0.0, 0.0, b[2], b[3]]
         } else {
@@ -365,36 +440,62 @@ impl Capture for PortalCapture {
         }
     }
 
+    fn has_pending_frame(&self) -> bool {
+        let g = self.frames.generation();
+        g == 0 || g > self.last_gen
+    }
+
+    fn last_changed_rect(&self) -> Option<[i64; 4]> {
+        self.last_changed
+    }
+
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
-        let bounds = self.bounds().ok_or("unknown stream size")?;
-        let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
-        let full = Canvas {
-            width: f.width,
-            height: f.height,
-            rgb,
+        // Wait briefly for the very first compositor frame if PipeWire is still negotiating.
+        let f = match self.frames.latest() {
+            Some(f) => f,
+            None => self
+                .frames
+                .wait_next(0, Duration::from_secs(3))
+                .ok_or("no frame from the compositor yet")?,
         };
-        // The plan's region in buffer pixels (HiDPI buffers are larger than points).
+        let frame_gen = self.frames.generation();
+        if frame_gen > 0 {
+            self.last_gen = frame_gen;
+        }
+        let bounds = self.bounds().ok_or("unknown stream size")?;
         let region = [
             plan.region[0] - bounds[0],
             plan.region[1] - bounds[1],
             plan.region[2],
             plan.region[3],
         ];
-        let r = pixels::to_canvas(region, [0.0, 0.0, bounds[2], bounds[3]], [f.width, f.height]);
-        let mut canvas = Canvas::black(r[2].max(1) as u32, r[3].max(1) as u32);
-        canvas.paste(&full.rgb, full.width, full.height, -r[0], -r[1], [0, 0, r[2], r[3]]);
+        let crop = pixels::to_canvas(region, [0.0, 0.0, bounds[2], bounds[3]], [f.width, f.height]);
         let owner = match (plan.keep.is_some(), self.target) {
             (false, _) => None,
-            // The compositor streams only the picked window.
             (true, Some(t)) if self.session.stream.source_type == Some(portal::SOURCE_WINDOW) => Some(t),
             (true, _) => return Err("Private mode without a window stream".into()),
         };
-        let canvas = canvas.fit_width(pixels::MAX_FRAME_WIDTH);
+
+        let (out_w, out_h) = pixels::encode_fast_raw(
+            &f.data,
+            f.width,
+            f.height,
+            f.stride,
+            f.format,
+            crop,
+            self.max_width,
+            pixels::JPEG_QUALITY,
+            &mut self.scratch_4ch,
+            &mut self.jpeg_buf,
+        )?;
+        self.last_changed = f
+            .changed_rect
+            .map(|r| frame_gate::scale_rect(r, [f.width, f.height], [out_w, out_h]));
+
         Ok(Frame {
-            jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
-            width: canvas.width,
-            height: canvas.height,
+            jpeg: self.jpeg_buf.clone(),
+            width: out_w,
+            height: out_h,
             owner,
         })
     }
@@ -402,21 +503,103 @@ impl Capture for PortalCapture {
 
 // ------------------------------------------------------------------ drive-mode input
 
-/// RemoteDesktop portal input for drive mode (the user allowed it in the
-/// compositor's dialog).
+/// RemoteDesktop portal input for drive mode: uses direct `libei` EIS (<0.2 ms)
+/// when available on KWin 6 / mutter, with automatic D-Bus `Notify*` fallback.
 pub struct RemoteInput {
     session: Rc<PortalSession>,
+    eis: Option<EisClient>,
+    held: Held,
 }
 
 impl RemoteInput {
-    pub fn new(session: Rc<PortalSession>) -> Self {
-        RemoteInput { session }
+    pub fn new(session: Rc<PortalSession>, eis_fd: Option<OwnedFd>) -> Self {
+        let eis = eis_fd.and_then(|fd| {
+            let std_fd: std::os::fd::OwnedFd = fd.into();
+            match EisClient::connect(std_fd) {
+                Ok(c) => Some(c),
+                Err(err) => {
+                    eprintln!("freefall-linux: EIS unavailable ({err}), falling back to D-Bus RemoteDesktop");
+                    None
+                }
+            }
+        });
+        RemoteInput {
+            session,
+            eis,
+            held: Held::default(),
+        }
+    }
+
+    fn post_events_raw(&mut self, events: &[PlannedEvent]) -> Result<(), String> {
+        let s = &self.session;
+        let handle = ObjectPath::from(&s.handle);
+        let origin = s.stream.position.unwrap_or([0, 0]);
+        for op in input::ops(events)? {
+            match op {
+                Op::Motion { x, y } => {
+                    let rx = x - origin[0] as f64;
+                    let ry = y - origin[1] as f64;
+                    if let Some(ref mut eis) = self.eis
+                        && eis.motion_absolute(rx, ry)
+                    {
+                        continue;
+                    }
+                    s.notify(
+                        "NotifyPointerMotionAbsolute",
+                        &(&handle, Options::new(), s.stream.node, rx, ry),
+                    )?;
+                }
+                Op::Button { button, press } => {
+                    let code = keysyms::evdev_button(button);
+                    if let Some(ref mut eis) = self.eis
+                        && eis.button(code as u32, press)
+                    {
+                        continue;
+                    }
+                    s.notify("NotifyPointerButton", &(&handle, Options::new(), code, press as u32))?;
+                }
+                Op::Scroll { x_button, count } => {
+                    let (dx, dy) = match x_button {
+                        4 => (0, -(count as i32)),
+                        5 => (0, count as i32),
+                        6 => (-(count as i32), 0),
+                        7 => (count as i32, 0),
+                        _ => (0, count as i32),
+                    };
+                    if let Some(ref mut eis) = self.eis
+                        && eis.scroll_discrete(dx, dy)
+                    {
+                        continue;
+                    }
+                    let axis: u32 = if x_button >= 6 { 1 } else { 0 };
+                    let steps = if axis == 1 { dx } else { dy };
+                    s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?;
+                }
+                Op::Key { keysym, press } => {
+                    if let Some(ref mut eis) = self.eis
+                        && eis.keysym(keysym, press)
+                    {
+                        continue;
+                    }
+                    s.notify(
+                        "NotifyKeyboardKeysym",
+                        &(&handle, Options::new(), keysym as i32, press as u32),
+                    )?;
+                }
+                Op::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
+            }
+        }
+        Ok(())
     }
 }
 
 impl Input for RemoteInput {
     fn name(&self) -> &'static str {
-        "portal-remote-desktop"
+        if self.eis.is_some() {
+            "portal-eis"
+        } else {
+            "portal-remote-desktop"
+        }
     }
 
     fn post(
@@ -428,69 +611,94 @@ impl Input for RemoteInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
-        let s = &self.session;
-        let handle = ObjectPath::from(&s.handle);
-        let origin = s.stream.position.unwrap_or([0, 0]);
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => s.notify(
-                    "NotifyPointerMotionAbsolute",
-                    &(
-                        &handle,
-                        Options::new(),
-                        s.stream.node,
-                        x - origin[0] as f64,
-                        y - origin[1] as f64,
-                    ),
-                )?,
-                Op::Button { button, press } => s.notify(
-                    "NotifyPointerButton",
-                    &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
-                )?,
-                Op::Scroll { x_button, count } => {
-                    let axis: u32 = if x_button >= 6 { 1 } else { 0 };
-                    let steps = if x_button == 4 || x_button == 6 {
-                        -(count as i32)
-                    } else {
-                        count as i32
-                    };
-                    s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?
-                }
-                Op::Key { keysym, press } => s.notify(
-                    "NotifyKeyboardKeysym",
-                    &(&handle, Options::new(), keysym as i32, press as u32),
-                )?,
-                Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
-            }
+        for ev in events {
+            self.post_events_raw(std::slice::from_ref(ev))?;
+            self.held.apply(ev);
         }
         Ok("hid-events")
     }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        let events = self.held.release_events();
+        self.held.clear();
+        if !events.is_empty() {
+            self.post_events_raw(&events)?;
+        }
+        Ok(names)
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        let events = self.held.let_go_events();
+        self.held.clear();
+        if !events.is_empty() {
+            self.post_events_raw(&events)?;
+        }
+        Ok(names)
+    }
+
+    fn open(&mut self, target: &str) -> Result<&'static str, String> {
+        crate::launcher::open_target(target)
+    }
 }
 
-// ------------------------------------------------------------------ stop shortcut
+// ------------------------------------------------------------------ global shortcuts
 
-/// Bind the stop shortcut through the GlobalShortcuts portal and report its
-/// activations from a thread. Fails when the portal backend lacks it.
+/// Bind Stop (`Meta+Esc`), Push-to-Talk (`Ctrl+Space`), and Clear Drawings (`Meta+Shift+Esc`)
+/// through the KDE GlobalShortcuts v2 portal and stream both `Activated` and `Deactivated`
+/// signals to `tx`.
 pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
     const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
     let mut p = Portal::connect()?;
     let session = p.create_session(GS)?;
-    let token = p.token();
-    let mut o = Options::new();
-    o.insert("handle_token", Value::from(token.as_str()));
-    let mut props: HashMap<&str, Value> = HashMap::new();
-    props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
-    props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
-    let shortcuts = vec![(monitor::STOP_SHORTCUT_ID, props)];
-    let results = p.request(
-        GS,
-        "BindShortcuts",
-        &token,
-        &(ObjectPath::from(&session), shortcuts, "", o),
-    )?;
-    // Only a shortcut the compositor bound to real keys can stop the agent.
-    let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
-    monitor::bound_trigger(&bound)?;
+    // First check if shortcuts are already bound (avoids re-prompting KDE Plasma dialog every launch).
+    let list_token = p.token();
+    let mut lo = Options::new();
+    lo.insert("handle_token", Value::from(list_token.as_str()));
+    let existing = p
+        .request(GS, "ListShortcuts", &list_token, &(ObjectPath::from(&session), lo))
+        .ok()
+        .and_then(|r| r.get("shortcuts").map(|v| parse_shortcuts(v)))
+        .unwrap_or_default();
+
+    let already_bound = monitor::bound_trigger(&existing).is_ok();
+    if !already_bound {
+        let token = p.token();
+        let mut o = Options::new();
+        o.insert("handle_token", Value::from(token.as_str()));
+
+        let mut stop_props: HashMap<&str, Value> = HashMap::new();
+        stop_props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
+        stop_props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
+
+        let mut talk_props: HashMap<&str, Value> = HashMap::new();
+        talk_props.insert("description", Value::from("Freefall Push-to-Talk (hold to speak)"));
+        talk_props.insert("preferred_trigger", Value::from(monitor::TALK_SHORTCUT_TRIGGER));
+
+        let mut clear_props: HashMap<&str, Value> = HashMap::new();
+        clear_props.insert("description", Value::from("Clear Freefall drawings on screen"));
+        clear_props.insert("preferred_trigger", Value::from(monitor::CLEAR_DRAW_SHORTCUT_TRIGGER));
+
+        let shortcuts = vec![
+            (monitor::STOP_SHORTCUT_ID, stop_props),
+            (monitor::TALK_SHORTCUT_ID, talk_props),
+            (monitor::CLEAR_DRAW_SHORTCUT_ID, clear_props),
+        ];
+        let results = p.request(
+            GS,
+            "BindShortcuts",
+            &token,
+            &(ObjectPath::from(&session), shortcuts, "", o),
+        )?;
+        let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
+        monitor::bound_trigger(&bound)?;
+    }
+
     let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
         .destination(DESTINATION)
         .map_err(e)?
@@ -501,12 +709,41 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         .cache_properties(CacheProperties::No)
         .build()
         .map_err(e)?;
+
     let activated = proxy.receive_signal("Activated").map_err(e)?;
+    let deactivated = proxy.receive_signal("Deactivated").map_err(e)?;
+
+    let tx_act = tx.clone();
+    let session_act = session.clone();
+    let conn_keep = p.conn.clone();
     std::thread::Builder::new()
-        .name("freefall-stop-shortcut".into())
+        .name("freefall-shortcuts-act".into())
         .spawn(move || {
-            let _keep = (p, session.clone());
+            let _keep = (p, session_act.clone());
             for msg in activated {
+                let Ok((handle, id, _ts, _o)) = msg
+                    .body()
+                    .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
+                else {
+                    continue;
+                };
+                if handle != session_act {
+                    continue;
+                }
+                if let Some(ev) = monitor::shortcut_activated(&id)
+                    && tx_act.send(ev).is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .map_err(|err| format!("shortcut act thread: {err}"))?;
+
+    std::thread::Builder::new()
+        .name("freefall-shortcuts-deact".into())
+        .spawn(move || {
+            let _keep = conn_keep;
+            for msg in deactivated {
                 let Ok((handle, id, _ts, _o)) = msg
                     .body()
                     .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
@@ -516,13 +753,13 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
                 if handle != session {
                     continue;
                 }
-                if let Some(ev) = monitor::shortcut_activated(&id)
+                if let Some(ev) = monitor::shortcut_deactivated(&id)
                     && tx.send(ev).is_err()
                 {
                     return;
                 }
             }
         })
-        .map_err(|err| format!("shortcut thread: {err}"))?;
+        .map_err(|err| format!("shortcut deact thread: {err}"))?;
     Ok(())
 }

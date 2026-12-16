@@ -31,6 +31,12 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Additional capabilities advertised in `session.create` (e.g. `live`, `voice.out`,
+    /// `draw`, `draw.visible`, `routines`) when hosted by the full desktop app.
+    pub extra_capabilities: Vec<String>,
+    /// When true, `confirm.request` is deferred to the interactive UI instead of
+    /// auto-answered by `confirm`. The UI calls `Client::reply_confirm`.
+    pub defer_confirm: bool,
 }
 
 impl ClientConfig {
@@ -42,12 +48,21 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            extra_capabilities: Vec::new(),
+            defer_confirm: false,
         }
     }
 }
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+/// Receives binary agent voice (PCM16 24 kHz mono) from the brain in Live mode.
+pub type VoiceHandler = Box<dyn FnMut(&[u8])>;
+/// Receives every raw decoded brain event `(type, data)` for rich desktop UIs.
+pub type RawEventHandler = Box<dyn FnMut(&str, &Value)>;
+/// Handles non-input draw/overlay command lines (`point`, `box`, `circle`, `arrow`, `answer`, `clear`, etc.).
+/// Returns `Ok(true)` if handled by the overlay (acknowledged with `observed.via = "overlay"`).
+pub type DrawCommandHandler = Box<dyn FnMut(&WireCommand, Option<Mapping>) -> Result<bool, String>>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -60,6 +75,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -77,6 +93,9 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    voice_handler: Option<VoiceHandler>,
+    raw_event_handler: Option<RawEventHandler>,
+    draw_handler: Option<DrawCommandHandler>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -95,6 +114,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -106,6 +126,9 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            voice_handler: None,
+            raw_event_handler: None,
+            draw_handler: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -145,6 +168,11 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        for cap in &self.cfg.extra_capabilities {
+            if !capabilities.contains(cap) {
+                capabilities.push(cap.clone());
+            }
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -182,6 +210,107 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    pub fn send_text_with_options(&mut self, text: &str, replay: bool, routine_only: bool) -> Result<(), String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("text".into(), json!(text));
+        if replay {
+            obj.insert("replay".into(), json!(true));
+        }
+        if routine_only {
+            obj.insert("routine_only".into(), json!(true));
+        }
+        self.send(ev::INPUT_TEXT_APPEND, &Value::Object(obj))
+    }
+
+    /// Stream one 24 kHz mono PCM16 audio chunk (20-40 ms) to the brain.
+    pub fn send_audio_chunk(&mut self, pcm24k: &[u8]) -> Result<(), String> {
+        if self.stopped || pcm24k.is_empty() {
+            return Ok(());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm24k))
+    }
+
+    /// End push-to-talk audio recording so the brain transcribes and plans.
+    pub fn send_audio_end(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    /// Start or stop Live mode (always-on realtime voice + screen session).
+    pub fn send_live_start(&mut self, speak: Option<bool>) -> Result<(), String> {
+        self.send(ev::LIVE_START, &brain::LiveStart { provider: None, speak })
+    }
+
+    pub fn send_live_stop(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// Reply to a deferred interactive `confirm.request`.
+    pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: confirm_id.to_string(),
+                approved,
+            },
+        )
+    }
+
+    /// Notify the brain that drawings were cleared, dismissed, moved, paused or resumed.
+    pub fn send_draw_event(&mut self, kind: &str, ids: Option<Vec<String>>, by: &str) -> Result<(), String> {
+        let mut obj = serde_json::Map::new();
+        obj.insert("kind".into(), json!(kind));
+        obj.insert("by".into(), json!(by));
+        if let Some(ids) = ids
+            && !ids.is_empty()
+        {
+            obj.insert("ids".into(), json!(ids));
+        }
+        self.send(ev::DRAW_EVENT, &Value::Object(obj))
+    }
+
+    pub fn send_memory(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::MEMORY_SET, &json!({ "text": text }))
+    }
+
+    pub fn send_routines(&mut self, routines: Value) -> Result<(), String> {
+        self.send(ev::ROUTINES_SET, &json!({ "routines": routines }))
+    }
+
+    pub fn send_answer_insert(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::ANSWER_INSERT, &json!({ "text": text }))
+    }
+
+    pub fn task_action(&mut self, ev_kind: &str, task_id: Value) -> Result<(), String> {
+        self.send(ev_kind, &json!({ "task_id": task_id }))
+    }
+
+    pub fn set_voice_handler(&mut self, handler: VoiceHandler) {
+        self.voice_handler = Some(handler);
+    }
+
+    pub fn set_raw_event_handler(&mut self, handler: RawEventHandler) {
+        self.raw_event_handler = Some(handler);
+    }
+
+    pub fn set_draw_handler(&mut self, handler: DrawCommandHandler) {
+        self.draw_handler = Some(handler);
+    }
+
+    /// Capture only when the backend reports a pending change or heartbeat.
+    pub fn capture_if_changed(&mut self) -> Result<bool, String> {
+        if !self.b.capture.has_pending_frame() {
+            return Ok(false);
+        }
+        self.capture_once()
+    }
+
+    /// Latest frame mapping (for overlay coordinate transforms).
+    pub fn latest_mapping(&self) -> Option<Mapping> {
+        self.frames.back().map(|(_, m)| *m)
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -216,13 +345,14 @@ impl<T: Transport> Client<T> {
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
+        let changed_rect = self.b.capture.last_changed_rect().map(|r| r.to_vec());
         let meta = FrameMeta {
             seq,
             width: frame.width,
             height: frame.height,
             display,
             scale: frame.width as f64 / plan.region[2],
-            changed_rect: None,
+            changed_rect,
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
@@ -291,10 +421,23 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(bin)) => {
+                if let Ok((MediaKind::VoiceOut, _ts, _seq, payload)) = media::decode(&bin)
+                    && !self.stopped
+                    && let Some(h) = self.voice_handler.as_mut()
+                {
+                    h(payload);
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };
+        if let Some(h) = self.raw_event_handler.as_mut()
+            && let Ok(env) = serde_json::from_str::<Envelope>(&text)
+        {
+            h(&env.kind, &env.data);
+        }
         let event = BrainEvent::parse(&text)?;
         self.handle(&event)?;
         Ok(Some(event))
@@ -320,15 +463,19 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
+                if self.cfg.defer_confirm && !self.stopped {
+                    self.log.push(format!("confirm pending: {}", r.summary));
+                } else {
+                    let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                    self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                    self.send(
+                        ev::CONFIRM_REPLY,
+                        &ConfirmReply {
+                            confirm_id: r.confirm_id.clone(),
+                            approved,
+                        },
+                    )?;
+                }
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
@@ -417,8 +564,34 @@ impl<T: Transport> Client<T> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
-        let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        let line = match lines::parse(&c.line) {
+            Ok(l) => l,
+            Err(e) => {
+                // Non-input draw commands (`box`, `circle`, `arrow`, `label`, `card`, `answer`, `pen`, `marker`, `erase`, `clear`, `step`, `stroke`, `ellipse`, `line`, `text`)
+                let mapping = c
+                    .frame_seq
+                    .or(c.seq)
+                    .and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m))
+                    .or_else(|| self.frames.back().map(|(_, m)| *m));
+                if let Some(handler) = self.draw_handler.as_mut()
+                    && handler(c, mapping)?
+                {
+                    return Ok(json!({ "via": "overlay" }));
+                }
+                return Err(format!("bad_command: {e}"));
+            }
+        };
         if !line.posts_input() {
+            let mapping = c
+                .frame_seq
+                .or(c.seq)
+                .and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m))
+                .or_else(|| self.frames.back().map(|(_, m)| *m));
+            if let Some(handler) = self.draw_handler.as_mut()
+                && handler(c, mapping)?
+            {
+                return Ok(json!({ "via": "overlay" }));
+            }
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
@@ -515,7 +688,7 @@ impl<T: Transport> Client<T> {
     /// `open "name"`: no input events. A session with a target app opens only
     /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
     /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -525,7 +698,8 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let via = self.b.input.open(name)?;
+        Ok(json!({ "via": via }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

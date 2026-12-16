@@ -346,6 +346,17 @@ def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):
     assert "port 8799 is already in use" in capsys.readouterr().err
 
 
+def test_serve_reports_bind_error_without_errno(monkeypatch, capsys):
+    import freefall.server as server
+
+    async def fail(*args, **kwargs):
+        raise OSError("could not bind on any address")
+
+    monkeypatch.setattr(server, "serve", fail)
+    assert main(["serve", "--port", "8799", "--provider", "fake:demo"]) == 2
+    assert "could not bind on any address" in capsys.readouterr().err
+
+
 def test_cli_refuses_live_with_scripted_model(capsys):
     assert main(["run", "--live", "--yes-live", "--provider", "fake:demo", "--text", "hi", "--no-tap"]) == 2
     assert "dry-run only" in capsys.readouterr().out

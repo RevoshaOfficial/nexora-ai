@@ -74,7 +74,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-gate-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
+.PHONY: venv test-all test-brain test-protocol test-gate-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux kde-app kde-install
 
 # The Windows backends type-check from any OS: `rustup target add
 # x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
@@ -91,6 +91,17 @@ LINUX_TARGET := x86_64-unknown-linux-gnu
 venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
 	@if command -v uv >/dev/null 2>&1; then uv pip install --quiet --python $(PY) -e '.[dev]'; else $(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]'; fi
+
+# Native Fedora KDE Plasma 6 optimized release build (PipeWire + EIS + Wayland Layer-Shell + Tray + Control Center)
+kde-app:
+	RUSTFLAGS="-C target-cpu=native" cargo build --manifest-path $(CLIENTS) --locked --release -p freefall-linux --features pipewire,kde
+
+kde-install: kde-app
+	install -d "$(HOME)/.local/bin" "$(HOME)/.local/share/applications" "$(HOME)/.local/share/icons/hicolor/scalable/apps"
+	install -m 755 clients/target/release/freefall-kde "$(HOME)/.local/bin/freefall-kde"
+	install -m 755 clients/target/release/freefall-linux "$(HOME)/.local/bin/freefall-linux"
+	install -m 644 clients/linux/packaging/freefall.svg "$(HOME)/.local/share/icons/hicolor/scalable/apps/freefall.svg"
+	printf '[Desktop Entry]\nType=Application\nName=Freefall\nComment=Voice and screen agent for Fedora KDE Plasma 6\nExec=%s/.local/bin/freefall-kde\nIcon=freefall\nCategories=Utility;Accessibility;\nTerminal=false\nStartupNotify=true\n' "$(HOME)" > "$(HOME)/.local/share/applications/freefall.desktop"
 
 test-all: test-brain test-macos test-clients
 

@@ -92,6 +92,15 @@ fn button(title: &str, rect: [i64; 4], enabled: bool) -> AxNode {
 }
 
 #[test]
+fn live_start_sends_the_spoken_reply_preference() {
+    let (mut client, mut brain, _) = session(Mode::DryRun, false);
+    client.send_live_start(Some(true)).unwrap();
+    assert_eq!(brain.expect(ev::LIVE_START), json!({"speak": true}));
+    client.send_live_start(None).unwrap();
+    assert_eq!(brain.expect(ev::LIVE_START), json!({}));
+}
+
+#[test]
 fn frames_say_they_were_captured_after_the_inputs_before_them() {
     // The brain's settle counts a frame captured after a command's `at` as
     // showing that command, even when the frame beats the acknowledgement.

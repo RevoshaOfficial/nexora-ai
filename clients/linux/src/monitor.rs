@@ -48,9 +48,13 @@ pub fn is_xtest_device(name: &str) -> bool {
     name.contains("XTEST")
 }
 
-/// Shortcut id bound through the GlobalShortcuts portal.
+/// Shortcut ids bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
 pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
+pub const TALK_SHORTCUT_ID: &str = "freefall-talk";
+pub const TALK_SHORTCUT_TRIGGER: &str = "CTRL+space";
+pub const CLEAR_DRAW_SHORTCUT_ID: &str = "freefall-clear-draw";
+pub const CLEAR_DRAW_SHORTCUT_TRIGGER: &str = "LOGO+Shift+Escape";
 
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,10 +64,28 @@ pub enum Signal {
     User(UserEvent),
     /// The stop shortcut: stop everything at once.
     Stop,
+    /// Push-to-talk pressed (GlobalShortcuts `Activated`).
+    TalkStart,
+    /// Push-to-talk released (GlobalShortcuts `Deactivated`).
+    TalkEnd,
+    /// Clear drawings on screen.
+    ClearDrawings,
 }
 
 pub fn shortcut_activated(id: &str) -> Option<Signal> {
-    (id == STOP_SHORTCUT_ID).then_some(Signal::Stop)
+    match id {
+        STOP_SHORTCUT_ID => Some(Signal::Stop),
+        TALK_SHORTCUT_ID => Some(Signal::TalkStart),
+        CLEAR_DRAW_SHORTCUT_ID => Some(Signal::ClearDrawings),
+        _ => None,
+    }
+}
+
+pub fn shortcut_deactivated(id: &str) -> Option<Signal> {
+    match id {
+        TALK_SHORTCUT_ID => Some(Signal::TalkEnd),
+        _ => None,
+    }
 }
 
 /// The stop shortcut only counts when the compositor says which keys trigger
@@ -135,6 +157,7 @@ impl ChannelMonitor {
             match self.rx.try_recv() {
                 Ok(Signal::User(e)) => out.push(e),
                 Ok(Signal::Stop) => out.extend(stop_events(self.start.elapsed().as_secs_f64())),
+                Ok(Signal::TalkStart | Signal::TalkEnd | Signal::ClearDrawings) => {}
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if !self.dead {

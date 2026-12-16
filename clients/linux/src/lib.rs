@@ -28,19 +28,34 @@
 //! mapping, portal parsing) are pure and tested on any OS.
 
 pub mod atspi;
+pub mod audio_pw;
 pub mod ax;
+pub mod brain_proc;
+pub mod control_window;
+pub mod desktop_app;
 pub mod display;
+pub mod draw;
+pub mod frame_gate;
 pub mod input;
 pub mod keysyms;
+pub mod launcher;
 pub mod monitor;
+pub mod overlay;
 pub mod pixels;
 pub mod portal;
+pub mod portal_tokens;
 pub mod proc;
+pub mod secrets;
+pub mod speech;
 pub mod target;
+pub mod tray;
+pub mod ui_html;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
+#[cfg(target_os = "linux")]
+pub mod eis;
 #[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
@@ -114,6 +129,10 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--app") {
+        let fake = args.iter().any(|a| a == "--fake");
+        return runner::exit_code(desktop_app::run_kde_app(fake));
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -134,13 +153,23 @@ pub fn main() -> i32 {
 
 /// The Linux backends for this session.
 pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    real_backends_with_signals(mode, private, None)
+}
+
+/// The Linux backends for this session, optionally forwarding Push-to-Talk,
+/// Stop, and Clear-Drawings portal signals to `extra_signals`.
+pub fn real_backends_with_signals(
+    mode: Mode,
+    private: Option<&str>,
+    extra_signals: Option<std::sync::mpsc::Sender<monitor::Signal>>,
+) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, extra_signals)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private);
+        let _ = (mode, private, extra_signals);
         Err("the real Linux backends run on Linux only; use --fake here".into())
     }
 }
@@ -171,10 +200,31 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    pub fn build(
+        mode: Mode,
+        private: Option<&str>,
+        extra_signals: Option<std::sync::mpsc::Sender<monitor::Signal>>,
+    ) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
+        let fan_tx = if let Some(extra) = extra_signals {
+            let (in_tx, in_rx) = std::sync::mpsc::channel::<monitor::Signal>();
+            let mon_tx = tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("freefall-signal-fanout".into())
+                .spawn(move || {
+                    for sig in in_rx {
+                        let _ = extra.send(sig.clone());
+                        if mon_tx.send(sig).is_err() {
+                            break;
+                        }
+                    }
+                });
+            in_tx
+        } else {
+            tx
+        };
         // AT-SPI only in Private mode: full screen reads no app's tree, so it
         // neither connects to the accessibility bus nor turns it on.
         let mut atspi = match private {
@@ -202,7 +252,7 @@ mod linux {
                 } else {
                     Box::new(input::ElementsOnly)
                 };
-                let monitor = x11::start_monitor(tx).ok().map(|_| monitor);
+                let monitor = x11::start_monitor(fan_tx).ok().map(|_| monitor);
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
@@ -221,15 +271,16 @@ mod linux {
                 };
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
+                let eis_fd = session.eis_fd.take();
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session))
+                    Box::new(portal_dbus::RemoteInput::new(session, eis_fd))
                 } else {
                     Box::new(input::ElementsOnly)
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
-                let monitor = portal_dbus::start_shortcut_monitor(tx).ok().map(|_| monitor);
+                let monitor = portal_dbus::start_shortcut_monitor(fan_tx).ok().map(|_| monitor);
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),

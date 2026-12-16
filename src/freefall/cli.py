@@ -162,9 +162,84 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    """Report Linux desktop session, Wayland/X11 portals, PipeWire, AT-SPI, and audio."""
+    import shutil
+    import subprocess
+
+    rows = []
+    session = os.environ.get("XDG_SESSION_TYPE", "").strip() or (
+        "wayland" if os.environ.get("WAYLAND_DISPLAY") else ("x11" if os.environ.get("DISPLAY") else "none")
+    )
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").strip() or "unknown"
+    rows.append(("Graphical session", "ok" if session != "none" else "MISSING", f"{session} ({desktop})"))
+
+    has_pw = bool(shutil.which("pipewire"))
+    rows.append(("PipeWire", "ok" if has_pw else "MISSING", "screen capture & low-latency audio"))
+
+    if session == "wayland":
+        portal_ok = False
+        try:
+            out = subprocess.run(
+                [
+                    "busctl",
+                    "--user",
+                    "get-property",
+                    "org.freedesktop.portal.Desktop",
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.RemoteDesktop",
+                    "version",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            portal_ok = out.returncode == 0
+        except Exception:
+            portal_ok = False
+        rows.append(
+            (
+                "Desktop portals",
+                "ok" if portal_ok else "not detected",
+                "ScreenCast, RemoteDesktop (EIS), GlobalShortcuts",
+            )
+        )
+
+    try:
+        out = subprocess.run(
+            ["busctl", "--user", "status", "org.a11y.Bus"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        a11y_ok = out.returncode == 0
+    except Exception:
+        a11y_ok = False
+    rows.append(("Accessibility (AT-SPI)", "ok" if a11y_ok else "not running", "Private & Background modes"))
+
+    try:
+        import sounddevice  # noqa: F401
+
+        rows.append(("Microphone", "ok", "--voice (sounddevice / PipeWire)"))
+    except Exception:
+        rows.append(("Microphone", "not checked", "--voice needs PipeWire client or pip install 'freefall[voice]'"))
+
+    try:
+        import onnx_asr  # noqa: F401
+
+        rows.append(("Local STT (ONNX)", "ok", "on-device speech-to-text ready"))
+    except Exception:
+        rows.append(("Local STT (ONNX)", "optional", "install 'freefall[local-stt]' on Python 3.12-3.13"))
+    return rows
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform.startswith("linux"):
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
@@ -1537,11 +1612,13 @@ def exit_with_app(stdin=None) -> None:
     import signal
     import threading
 
-    stream = stdin or sys.stdin.buffer
+    stream = stdin if stdin is not None else sys.stdin
 
     def watch():
         try:
-            while stream.read(4096):
+            # A blocked buffered read can abort Python while startup errors are unwinding.
+            fd = stream.fileno()
+            while os.read(fd, 4096):
                 pass
         except (OSError, ValueError):
             pass
@@ -1587,7 +1664,7 @@ def cmd_serve(args):
         asyncio.run(serve(args.host, args.port, cfg))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
-        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE)):
             check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
             print(
                 f"error: port {args.port} is already in use. Another brain may be running "
@@ -1595,7 +1672,8 @@ def cmd_serve(args):
                 file=sys.stderr,
             )
             return 2
-        raise
+        print(f"error: could not start the brain on {args.host}:{args.port}: {exc}", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         return 0
 

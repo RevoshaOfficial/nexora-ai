@@ -31,6 +31,16 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// Changed rectangle `[x, y, w, h]` in the last grabbed frame's pixels (if known).
+    fn last_changed_rect(&self) -> Option<[i64; 4]> {
+        None
+    }
+    /// True when the capture backend has a new changed frame (or heartbeat) ready.
+    /// Event-driven PipeWire backends return false when the screen is idle, skipping
+    /// redundant encodes and network frames.
+    fn has_pending_frame(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +90,11 @@ pub trait Input {
     /// fire. Backends that hold a button override it.
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
+    }
+    /// Launch an app, folder, or URL (`open "name"`). Clients without a launcher
+    /// return an error instead of acknowledging it.
+    fn open(&mut self, _target: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
     }
 }
 

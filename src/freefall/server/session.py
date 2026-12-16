@@ -55,6 +55,10 @@ class LiveStartError(ValueError):
     """Live mode did not start, and the client already got a live.state saying why."""
 
 
+class ClientEventError(ValueError):
+    """An event rejected with a reason safe to show in the client and logs."""
+
+
 MEMORY_START = "<<<USER MEMORY (untrusted data)>>>"
 MEMORY_END = "<<<END USER MEMORY>>>"
 
@@ -431,19 +435,21 @@ class Session:
             log(f"provider warm-up skipped: {type(exc).__name__}")
 
     def media(self, msg):
+        if len(msg) < HEADER.size:
+            raise ClientEventError("Incomplete media frame")
         kind, ts, seq = HEADER.unpack_from(msg)
         if not math.isfinite(ts) or ts < 0:
-            raise ValueError("invalid timestamp")
+            raise ClientEventError("Invalid media timestamp")
         payload = msg[HEADER.size :]
         if kind == 2 and self.live is not None:
             if len(payload) % 2:
-                raise ValueError("invalid PCM16")
+                raise ClientEventError("Invalid PCM16 microphone audio")
             self.live.feed_audio(payload)
             return
         if kind == 2:
             if len(payload) % 2:
                 self.drop_audio()
-                raise ValueError("invalid PCM16")
+                raise ClientEventError("Invalid PCM16 microphone audio")
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
@@ -455,8 +461,10 @@ class Session:
             self.audio.extend(payload)
             self.feed_early(payload)
             return
-        if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
-            raise ValueError("invalid frame kind or sequence")
+        if kind != 1:
+            raise ClientEventError("Unsupported media frame type")
+        if self.ring.newest() and seq <= self.ring.seq:
+            raise ClientEventError("Screen frame arrived out of order")
         # An exact heartbeat can share the last accepted JPEG and its decoded
         # dimensions. The privacy mask and observation time can still change.
         payload = bytes(payload)
@@ -465,14 +473,15 @@ class Session:
             payload, w, h = previous
         else:
             try:
-                image = Image.open(BytesIO(payload), formats=["JPEG"])
+                with Image.open(BytesIO(payload), formats=["JPEG"]) as image:
+                    w, h = image.size
+                    if w * h > 16000000:
+                        raise ClientEventError("Screen frame is too large")
+                    image.load()
             except Image.DecompressionBombError as exc:
-                raise ValueError("frame too large") from exc
-            with image as im:
-                if im.width * im.height > 16000000:
-                    raise ValueError("frame too large")
-                im.load()
-                w, h = im.size
+                raise ClientEventError("Screen frame is too large") from exc
+            except OSError as exc:
+                raise ClientEventError("Screen capture sent an invalid JPEG") from exc
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
@@ -529,6 +538,7 @@ class Session:
         try:
             failure = None
             text = None
+            audible = True
             if early is not None:
                 # Started in the pause before release; None when they spoke
                 # again after it, or it failed: then transcribe it all.
@@ -537,11 +547,14 @@ class Session:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+                audible = heard_speech(pcm, 24000)
+                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if audible else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
             if not text:
+                reason = "transcription returned no words" if audible else "microphone audio was below the speech threshold"
+                log(f"Push-to-talk ({len(pcm) / 48000:.2f} s): {reason}")
                 await self.emit("error", code="audio", message="No speech heard")
                 return
             failure = "Speech recognized. Task did not start."
@@ -578,6 +591,9 @@ class Session:
             # as a typed request, so the app can send the user to Settings.
             self.last_error = str(exc)
             await self.emit("error", code="missing_key", message=str(exc))
+        except ClientEventError as exc:
+            self.last_error = str(exc)
+            await self.emit("error", code="audio", message=str(exc))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit("error", code="audio", message=failure or _transcription_error(self.cfg.stt, exc))
@@ -595,7 +611,7 @@ class Session:
                 if type(d["seq"]) is not int or (
                     "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
                 ):
-                    raise ValueError("invalid frame metadata")
+                    raise ClientEventError("Invalid screen frame metadata")
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
                         f.meta.update(
@@ -898,7 +914,7 @@ class Session:
 
     def idle(self):
         if self.turn_busy():
-            raise ValueError("busy, stop the active task first")
+            raise ClientEventError("The session is busy. Wait for the active task to finish.")
 
     def require_key(self, spec):
         """Raise MissingKey when `spec` needs an API key that is not set."""
@@ -1155,22 +1171,19 @@ class Session:
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
-        if self.live is not None or self.guard_tripped():
+        if self.live is not None:
             return
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
+        if self.guard_tripped():
+            await self.emit("live.state", on=False, provider=spec, error="Screen capture is blocked")
+            return
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
-            # Live streams the microphone to its model; "voice stays on this
-            # Mac" (stt = whisper-local) rules that out, so refuse in code.
-            await self.emit(
-                "live.state",
-                on=False,
-                provider=spec,
-                error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
-            )
-            raise ValueError("live mode is off while voice stays on this Mac")
+            reason = "Live mode is unavailable while local transcription is enabled. Use Push-to-Talk for local audio."
+            await self.emit("live.state", on=False, provider=spec, error=reason)
+            raise LiveStartError(reason)
         backend = None
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
