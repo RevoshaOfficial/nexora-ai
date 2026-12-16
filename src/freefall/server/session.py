@@ -437,6 +437,14 @@ class Session:
         if mode == "drive" and not self.consent:
             raise ValueError("drive requires explicit app consent")
 
+    @property
+    def wire_mode(self):
+        """The mode named on commands sent to the client. A review routine runs
+        in Guide inside a session opened in another mode; clients refuse
+        commands for a mode they were not opened in, but always take dry-run,
+        which posts no input. The Guide rules are enforced here either way."""
+        return "dry-run" if self.mode == "guide" and "guide" not in self.modes else self.mode
+
     def scripted_ok(self, mode):
         """May a scripted model (fake:) send input in `mode`? Dry-run and
         Guide always (Guide never sends input). Otherwise only background
@@ -1001,7 +1009,8 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            # A dry-run command cannot point at #N (wire_mode): use coordinates.
+            elements=self.elements if self.target_app and not self.local and self.wire_mode == self.mode else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
@@ -1110,8 +1119,6 @@ class Session:
         if w.app and self.private_capture and app_key(w.app) != app_key(self.target_app):
             raise WrittenError(f"{w.name} is for {w.app}: share that app first")
         if w.mode == "review":
-            if "guide" not in self.modes:
-                raise WrittenError(f"{w.name} only reviews, and this app does not offer Guide mode")
             return "guide", w.fill(values)
         if self.mode == "guide":
             raise WrittenError(f"{w.name} acts, and Guide mode never does: pick another mode first")

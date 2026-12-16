@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,8 +42,15 @@ class WrittenError(ValueError):
 
 
 def name_key(name: str) -> str:
-    """How names compare: case, spacing and the final period speech adds do not matter."""
-    return " ".join(name.split()).casefold().removesuffix(".")
+    """How names compare: case, spacing and the end mark speech adds do not matter."""
+    return " ".join(name.split()).casefold().rstrip(".!?。！？… ")
+
+
+def plain(text: str, extra: str = "") -> bool:
+    """Visible text in any language: every kind of space and the joiners that
+    Persian, Indic scripts and emoji need. Control characters and the ones
+    that reorder text are refused, so a shared routine reads as it runs."""
+    return all(c.isprintable() or c in "\u200c\u200d" or unicodedata.category(c) == "Zs" or c in extra for c in text)
 
 
 @dataclass(frozen=True)
@@ -53,17 +61,17 @@ class Written:
     mode: str = "review"
 
     def __post_init__(self) -> None:
-        if not self.name.isprintable() or len(self.name) > MAX_NAME or not any(c.isalnum() for c in self.name):
+        if not plain(self.name) or len(self.name) > MAX_NAME or not any(c.isalnum() for c in self.name):
             raise WrittenError(f"a routine needs a one-line name of at most {MAX_NAME} characters")
         if ":" in self.name:
             raise WrittenError("a routine name cannot contain a colon")
-        if not self.app.isprintable() or len(self.app) > MAX_APP:
+        if not plain(self.app) or len(self.app) > MAX_APP:
             raise WrittenError(f"app must be one line of at most {MAX_APP} characters")
         if self.mode not in MODES:
             raise WrittenError(f"mode must be review or act, not {self.mode!r}")
         if not self.instructions.strip() or len(self.instructions) > MAX_INSTRUCTIONS:
             raise WrittenError(f"instructions must be 1 to {MAX_INSTRUCTIONS} characters")
-        if not all(c.isprintable() or c in "\n\t" for c in self.instructions):
+        if not plain(self.instructions, "\n\t"):
             raise WrittenError("instructions must be plain text")
 
     @property
@@ -77,7 +85,7 @@ class Written:
         if missing := [b for b in self.blanks if not values.get(b, "").strip()]:
             raise WrittenError(f"{self.name} needs a value for {', '.join(missing)}")
         for blank, value in values.items():
-            if len(value) > MAX_VALUE or not value.isprintable():
+            if len(value) > MAX_VALUE or not plain(value):
                 raise WrittenError(f"{blank} must be one line of at most {MAX_VALUE} characters")
         text = _BLANK.sub(lambda m: values[m[1]].strip(), self.instructions)
         where = f"Work only in {self.app}. If it is not on screen, say so and stop.\n" if self.app else ""

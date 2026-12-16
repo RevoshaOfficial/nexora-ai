@@ -1,6 +1,7 @@
 """Written routines run by name in a real session. No screen, input or model service."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -29,12 +30,21 @@ class Run(App):
         self.store.add(REVIEW)
         self.store.add(ACT)
 
-    async def open(self, mode="background", modes=("background", "guide"), **extra):
+    async def open(self, mode="background", **extra):
+        # What the shipped clients send: dry-run and the one mode they run in.
+        self.opened = mode
         await self.session.create(
-            dict(mode=mode, modes=list(modes), target_app="FixtureApp", capabilities=["routines"], **extra)
+            dict(mode=mode, modes=["dry-run", mode], target_app="FixtureApp", capabilities=["routines"], **extra)
         )
         self.frame(FIELD, BUTTON, SEND)
         return self
+
+    async def send(self, message):
+        # They also refuse a command in any other mode (ClientSession.backend(for:)).
+        event = json.loads(message)
+        if event["type"] == "computer.commands" and event["data"]["cmds"][0]["mode"] not in ("dry-run", self.opened):
+            self.reply = {"ok": False, "error": "mode_unavailable"}
+        await super().send(message)
 
     async def refused(self, text):
         """The error the user reads; nothing may have started."""
@@ -67,9 +77,15 @@ def test_review_runs_in_guide_and_refuses_a_click(tmp_path, monkeypatch):
         assert task["state"] == "done" and task["title"] == "Run check my draft: who=Ana"
         assert "routine" not in task  # nothing to record
         assert not any(line.startswith(("click", "press", "type")) for line in c.lines)
-        assert all(cmd["mode"] == "guide" for cmd in c.commands)
+        # Guide rules in the brain, and the client is told to post nothing.
+        assert c.commands and all(cmd["mode"] == "dry-run" for cmd in c.commands)
+        assert c.data("say") == [{"text": "Two dates are missing"}] and not c.data("error")
+        # Dry-run clients cannot point at #N, so no element table is offered.
+        assert "Guide mode" in c.seen and "#2" not in str(c.planner.calls[0])
+        assert "no element table this turn" in str(c.planner.calls[1])
 
-    go(tmp_path, monkeypatch, body, 'click 5 5\npress #2\nsay "Two dates are missing"\ndone "ok"\n')
+    # A refused line skips the rest of its turn; the answer comes next turn.
+    go(tmp_path, monkeypatch, body, "click 5 5\npress #2\n", 'say "Two dates are missing"\ndone "ok"\n')
 
 
 def test_planner_sees_filled_instructions(tmp_path, monkeypatch):
@@ -186,12 +202,18 @@ def test_mcp_request_does_not_resolve(tmp_path, monkeypatch):
     go(tmp_path, monkeypatch, body)
 
 
-def test_review_without_guide_support_is_refused(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["dry-run", "background", "guide"])
+def test_review_runs_in_every_session_mode(tmp_path, monkeypatch, mode):
     async def body(c):
-        assert "Guide" in await c.refused("run check my draft: who=Ana")
-        assert c.session.mode == "background"
+        task = await c.ask("run check my draft: who=Ana")
+        assert task["state"] == "done" and not c.data("error")
+        assert c.session.mode == mode
+        # An ordinary request still cannot pick a mode the client did not offer.
+        if mode != "guide":
+            with pytest.raises(ValueError, match="mode unavailable"):
+                await c.session.start("hello", mode="guide")
 
-    go(tmp_path, monkeypatch, body, modes=("background",))
+    go(tmp_path, monkeypatch, body, 'say "Looks fine"\ndone "ok"\n', mode=mode)
 
 
 def test_act_routine_in_guide_is_refused(tmp_path, monkeypatch):

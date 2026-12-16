@@ -1097,8 +1097,10 @@ async def _run_async(args, cfg: Config) -> int:
             voice_task.cancel()
         await aclose_all()
 
-    if guide and brain.said:
-        print("\n" + "\n\n".join(brain.said) + "\n")
+    # The log line of an answer gives only its length. Guide's result repeats
+    # it unless the model ended with its own done line.
+    if guide and (said := "\n\n".join(brain.said)) and said not in (result.summary or ""):
+        print(f"\n{said}\n")
     if result.status == "unverified":
         out(
             f"result: unverified after {result.turns} turn(s), {result.commands} command(s); "

@@ -42,6 +42,26 @@ def test_windows_line_endings_and_byte_order_mark():
     assert Written.parse("﻿" + DRAFT.dump().replace("\n", "\r\n")) == DRAFT
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["Vérifie\u00a0: les dates", "می\u200cخواهم", "日付\u3000担当", "\U0001f469\u200d\U0001f4bb ok"],
+    ids=["no-break space", "Persian joiner", "full-width space", "joined emoji"],
+)
+def test_text_in_any_language_is_plain_text(store, text):
+    w = Written(text.replace(":", ""), text + " {a}", app=text)
+    store.add(w)
+    assert store.get(w.name) == w and text in w.fill({"a": text})
+
+
+@pytest.mark.parametrize("hidden", ["\u202e", "\u2066", "\x1b", "\u2028"])
+def test_hidden_control_characters_are_refused(hidden):
+    """Text that could make an imported routine read differently than it runs."""
+    with pytest.raises(WrittenError):
+        Written("a", f"Read {hidden} this.")
+    with pytest.raises(WrittenError):
+        Written("a", "{b}").fill({"b": f"x{hidden}y"})
+
+
 def test_defaults_to_review():
     assert Written.parse("name: a\n---\nRead this.") == Written("a", "Read this.", app="", mode="review")
 
@@ -163,6 +183,8 @@ def test_request_parses_values(store):
         FOLLOW,
         {"client": "Acme = Co", "day": "Monday"},
     )
+    for mark in "!?。！？…":  # speech ends a sentence its own way
+        assert request(store, f"Run check my draft{mark}") == (DRAFT, {})
     for text in ("run", "run something else", "check my draft", "please run follow up", "running follow up", ""):
         assert request(store, text) is None
 

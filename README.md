@@ -243,7 +243,7 @@ freefall routines run "follow up" --set client=Acme --set topic=pricing
 
 In the app, type or say "run check my draft". Type the blanks after a colon: `run follow up: client=Acme; topic=pricing`.
 
-- **Review only** is the default. It runs in Guide mode: Freefall answers and points, and never clicks or types. The session goes back to its own mode when the routine ends.
+- **Review only** is the default. It follows Guide mode's rules whatever mode you are in: Freefall answers and points, and never clicks or types. Your mode is back when the routine ends.
 - **Can act** (`--act`) runs in the mode you are in, with the same safety gate and confirmations as any request. A routine cannot turn confirmations off.
 - A recorded routine with the same name runs first. Other agents (MCP) and Live mode do not start written routines.
 - Each routine is a text file in `~/.freefall/written-routines/`, readable only by you. `import` shows the whole text and asks before it saves. Up to 32 routines, 4,000 characters each.

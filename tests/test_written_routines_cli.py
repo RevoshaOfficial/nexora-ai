@@ -109,6 +109,8 @@ def test_export_never_overwrites(store, tmp_path):
     out.write_text("mine", encoding="utf-8")
     assert routines(store, "export", "a", str(out)) == 2
     assert out.read_text(encoding="utf-8") == "mine"
+    other = tmp_path / "other.md"
+    assert routines(store, "export", "no such name", str(other)) == 2 and not other.exists()
 
 
 def test_run_review_uses_guide(store, ran):
@@ -164,4 +166,4 @@ def test_review_run_refuses_clicks_and_prints_the_whole_answer(store, tmp_path, 
     assert routines(store, "run", "check", *flags) == 0
     out = capsys.readouterr().out
     assert "REFUSED click 5 5: guide mode" in out
-    assert "Missing:\n- a date for step 2" in out
+    assert out.count("Missing:\n- a date for step 2") == 1

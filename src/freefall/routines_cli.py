@@ -123,8 +123,9 @@ def _import(args, store) -> int:
 
 
 def _export(args, store) -> int:
+    text = _find(store, args.name).dump()
     with open(args.file, "x", encoding="utf-8", newline="\n") as fh:
-        fh.write(_find(store, args.name).dump())
+        fh.write(text)
     print(f"wrote {args.file}")
     return 0
 
