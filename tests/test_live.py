@@ -62,6 +62,65 @@ def test_match_ax_targets_and_ordinals():
     assert get("send button") is None
 
 
+@pytest.mark.parametrize(("number", "word"), [(7, "seventh"), (8, "eighth"), (9, "ninth"), (10, "tenth")])
+def test_match_ax_numeric_ordinals_follow_reading_order(number, word):
+    rows = [dict(role="AXLink", title=f"Result {i}", y=20 * i) for i in range(10, 0, -1)]
+    match = match_ax(f"{number}th result", rows)
+    assert match is not None and match[0]["title"] == f"Result {number}"
+    assert match == match_ax(f"{word} result", rows)
+    assert match_ax(f"{number}th result", FIXTURE) is None
+
+
+@pytest.mark.parametrize("marker", ["named", "called", "labeled"])
+def test_live_numeric_ordinal_in_a_button_name_is_not_a_position(marker):
+    rows = [dict(role="AXButton", label=f"{n}th Avenue", x=40, y=20 * n, w=80, h=16) for n in range(7, 16)]
+    target = f'button {marker} "7th Avenue"'
+    resolver = Resolver(AsyncMock(return_value=rows[::-1]), None, lambda: None)
+    found = asyncio.run(resolver.find(target, wait_s=0))
+    assert found and (found.x, found.y) == (80, 148)
+    distractor = dict(rows[1], id="7th Avenue")
+    assert match_ax(target, [distractor, *rows[2:]]) is None
+
+
+def test_position_can_precede_a_name_containing_an_ordinal():
+    rows = [dict(role="AXButton", title="8th Street", x=10, y=20 * i, w=80, h=16) for i in range(8)]
+    other = dict(rows[0], title="9th Street", y=-20)
+    assert match_ax("the 7th button named 8th Street", [other, *reversed(rows)])[0] is rows[6]
+
+
+@pytest.mark.parametrize(("field", "link"), [("AXTextField", "AXLink"), ("field", "link")])
+def test_role_inside_an_ordinal_name_does_not_change_the_control_type(field, link):
+    wanted = dict(role=field, placeholder="First Link", x=10, y=40, w=80, h=12)
+    other = dict(role=link, title="First Link", layer="popover", x=10, y=10, w=80, h=12)
+    target = 'field named "First Link"'
+    resolver = Resolver(AsyncMock(return_value=[other, wanted]), None, lambda: None)
+    found = asyncio.run(resolver.find(target, wait_s=0))
+    assert found and (found.x, found.y) == (50, 46)
+    assert match_ax(target, [other]) is None
+
+
+def test_only_fields_count_towards_a_position_before_a_quoted_name():
+    fields = [dict(role="AXTextField", label="8th Link", x=10, y=20 * i, w=80, h=12) for i in range(7)]
+    links = [dict(role="AXLink", title="8th Link", x=90, y=20 * i, w=80, h=12) for i in range(8)]
+    assert match_ax('the 7th field called "8th Link"', links + fields)[0] is fields[6]
+
+
+@pytest.mark.parametrize(
+    "target", ['button labeled "7th Avenue 12" on the screen', "button named ‘7th Avenue 12’ please"]
+)
+def test_quoted_ordinal_name_ends_at_the_closing_quote(target):
+    wanted = dict(role="AXButton", title="7th Avenue 12", x=10, y=40, w=80, h=12)
+    other = dict(wanted, title="7th Avenue 123", id="7th Avenue 12", y=10)
+    assert match_ax(target, [other, wanted])[0] is wanted
+    assert match_ax(target, [other]) is None
+
+
+def test_ordinal_name_preserves_non_ascii_text():
+    wanted = dict(role="AXButton", label="7th 上海", x=10, y=40, w=80, h=12)
+    other = dict(wanted, label="7th 北京", y=10)
+    assert match_ax('button named "7th 上海"', [other, wanted])[0] is wanted
+
+
 def test_voiced_and_resample():
     assert voiced(tone(0.04)) and not voiced(silence(0.04))
     out = resample_pcm16(tone(0.1), 24000, 16000)
