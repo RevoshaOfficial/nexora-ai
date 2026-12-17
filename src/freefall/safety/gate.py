@@ -102,8 +102,11 @@ from .terminal import ask_line
 # the target's own, about 0.7 s (now under 1 ms). The slowest input found
 # (`sh$(` repeated, every group left open) takes about 10-12 ms at the
 # 2,000-character `type` cap (Apple M-series, Python 3.11 and 3.13).
-_SHELL = r"(?:(?:ba|z|da|k|a|c|tc|mk|ya)?sh|fish)\b"
-_FETCH = r"\b(?:curl|wget)\b"
+# Shells: the sh family (also OpenBSD's oksh and Oils' osh and ysh), fish,
+# xonsh, elvish and nushell. Fetchers: curl and wget, and the drop-in
+# downloaders that print to stdout the same way (wget2, curlie, xh).
+_SHELL = r"(?:(?:ba|z|da|k|a|c|tc|mk|ya|ok|o|y|xon)?sh|fish|elvish|nu)\b"
+_FETCH = r"\b(?:curl|curlie|wget2?|xh)\b"
 # Script interpreters. After a pipe they run the fetched text when they read
 # their program from stdin: no argument at all (`curl x | python3`, `|
 # perl`, `| osascript`), or a stdin marker after the options (`-`,
