@@ -17,7 +17,7 @@ import math
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, TypeGuard
 
 from ..capture.ring import FrameRing
 from ..commands import POINTER, Command, parse_line
@@ -146,7 +146,7 @@ class Ambiguous:
     target: str
 
 
-def _coordinate(value: Any) -> bool:
+def _coordinate(value: object) -> TypeGuard[int | float]:
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
