@@ -568,7 +568,10 @@ def load(root):
         names,
         phrases,
         {norm(k): v for k, v in folders.items()},
-        {norm(k): v for k, v in sites.items()},
+        # Supply defaults to existing installs without rewriting personal aliases.
+        {"reels": "https://www.instagram.com/", "tiktok": "https://www.tiktok.com/",
+         "tik tok": "https://www.tiktok.com/", "tick tock": "https://www.tiktok.com/",
+         **{norm(k): v for k, v in sites.items()}},
         tracks,
         scan,
         lexicon.Lexicon(root),
