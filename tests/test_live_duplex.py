@@ -331,6 +331,55 @@ def test_cumulative_usage_becomes_deltas():
     assert asyncio.run(run()) == [(100, 10), (50, 20)]
 
 
+async def _usage_deltas(b):
+    await b.connect("", TOOLS)
+    try:
+        return [(e.usage.in_text, e.usage.out_text) async for e in b.events() if e.kind == "usage"]
+    finally:
+        await b.close()
+
+
+def test_partial_and_replayed_usage_across_a_reconnect():
+    first = FakeSocket(
+        [
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 100, "output_tokens": 10}},
+            {"event_type": "interaction.status_update", "usage": {"output_tokens": 15}},
+        ],
+        close_after=True,
+    )
+    second = FakeSocket(
+        [
+            {"event_type": "interaction.connected"},
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 100, "output_tokens": 15}},
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 100, "output_tokens": 15}},
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 80, "output_tokens": 8}},
+            {"event_type": "interaction.completed", "usage": {"total_input_tokens": 150, "total_output_tokens": 20}},
+        ],
+        created=False,
+    )
+    b, _ = backend(first, second)
+    assert asyncio.run(_usage_deltas(b)) == [(100, 10), (0, 5), (0, 0), (0, 0), (0, 0), (50, 5)]
+    assert b.reconnects == 1
+
+
+def test_new_interaction_on_the_same_backend_counts_from_zero():
+    def interaction(tid, tokens):
+        return FakeSocket(
+            [
+                {"event_type": "interaction.created", "interaction_id": tid},
+                {"event_type": "interaction.completed", "usage": {"input_tokens": tokens}},
+            ],
+            created=False,
+        )
+
+    async def run():
+        b, _ = backend(interaction("int_1", 100), interaction("int_2", 12))
+        assert await _usage_deltas(b) == [(100, 0)]
+        assert await _usage_deltas(b) == [(12, 0)]
+
+    asyncio.run(run())
+
+
 def _session(owner=True, **cfg):
     s = Session(Config(provider="fake:scripted", decider="local", grounder="", **cfg))
     s.owner = owner
