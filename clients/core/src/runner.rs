@@ -60,11 +60,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         // A missing value must never consume --fake and select the real desktop.
-        let mut value = || {
-            it.next()
-                .filter(|v| !CLIENT_FLAGS.contains(&v.as_str()))
-                .cloned()
-                .ok_or_else(|| format!("{flag} needs a value"))
+        let mut value = || match it.next() {
+            Some(v) if flag == "--text" && v.trim().is_empty() => Err("--text needs a non-empty request".into()),
+            Some(v) if !v.trim().is_empty() && !CLIENT_FLAGS.contains(&v.as_str()) => Ok(v.clone()),
+            _ => Err(format!("{flag} needs a value")),
         };
         match flag.as_str() {
             "--brain" => a.brain = value()?,
@@ -93,9 +92,6 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // screen session would answer every acting line with no_target_app (#1155).
     if a.mode == Mode::Background && a.private.is_none() {
         return Err("background mode acts on one app: add --private APP, for example --private notepad".into());
-    }
-    if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
-        return Err("--text needs a non-empty request".into());
     }
     Ok(a)
 }
@@ -785,6 +781,23 @@ mod tests {
                 assert_eq!(parse_args(&s(&[option, flag])), Err(format!("{option} needs a value")));
             }
         }
+    }
+
+    #[test]
+    fn blank_option_values_are_rejected_without_trimming_valid_text() {
+        for blank in ["", " \t "] {
+            for option in ["--private", "--brain", "--mode", "--seconds"] {
+                let args = s(&["--fake", "--text", "hi", option, blank]);
+                assert_eq!(parse_args(&args), Err(format!("{option} needs a value")));
+            }
+            let args = s(&["--mode", "background", "--private", blank]);
+            assert_eq!(parse_args(&args), Err("--private needs a value".into()));
+            let args = s(&["--text", blank, "--text", "later"]);
+            assert_eq!(parse_args(&args), Err("--text needs a non-empty request".into()));
+        }
+        let args = parse_args(&s(&["--fake", "--private", "My Editor", "--text", "  hello  "])).unwrap();
+        assert_eq!(args.private.as_deref(), Some("My Editor"));
+        assert_eq!(args.text.as_deref(), Some("  hello  "));
     }
 
     #[test]
