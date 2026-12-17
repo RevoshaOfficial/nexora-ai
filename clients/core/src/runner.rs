@@ -16,7 +16,6 @@ use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::safety::Decision;
 use crate::session::{Client, ClientConfig, ConfirmHook, Launcher, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
@@ -402,8 +401,10 @@ fn session_loop<T: Transport>(
     let mut last_frame = Instant::now();
     loop {
         c.set_task_active(active && acted);
-        if c.poll_user()? == Decision::Interrupt {
-            // The brain stops the task on the nack; the session stays open.
+        c.poll_user()?;
+        // A takeover seen here, or before a command of the last batch: the
+        // brain stops the task on the nack; the session stays open.
+        if c.take_taken_over() {
             active = false;
             events(RunEvent::TakenOver);
         }

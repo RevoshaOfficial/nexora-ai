@@ -104,6 +104,9 @@ pub struct Client<T: Transport> {
     /// A live session's task runs (set by the session loop): the user's input
     /// takes over between batches too, not only while one is queued.
     task_active: bool,
+    /// The user took over since the session loop last asked (wherever the
+    /// input was seen: between batches or before a command of one).
+    taken_over: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -141,6 +144,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             task_active: false,
+            taken_over: false,
             monitor: None,
             confirm_hook: None,
             confirms: Vec::new(),
@@ -165,6 +169,11 @@ impl<T: Transport> Client<T> {
     /// (except while it waits for the user's answer to a confirmation).
     pub fn set_task_active(&mut self, on: bool) {
         self.task_active = on;
+    }
+
+    /// Whether the user took over since the last call (then cleared).
+    pub fn take_taken_over(&mut self) -> bool {
+        std::mem::take(&mut self.taken_over)
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -734,7 +743,10 @@ impl<T: Transport> Client<T> {
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
-            Decision::Interrupt => NackScope::UserInput,
+            Decision::Interrupt => {
+                self.taken_over = true;
+                NackScope::UserInput
+            }
             Decision::KillAll => {
                 self.stopped = true;
                 NackScope::Escape

@@ -913,6 +913,8 @@ fn a_live_session_task_is_taken_over_between_batches() {
     c.set_task_active(true);
     assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Interrupt);
     assert_eq!(brain.expect("computer.input.nack")["scope"], json!("user-input"));
+    assert!(c.take_taken_over(), "the session loop is told, once");
+    assert!(!c.take_taken_over());
     c.set_task_active(false);
     assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Ignore);
 }

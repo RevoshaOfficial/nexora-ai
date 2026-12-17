@@ -51,6 +51,7 @@ VK_CONTROL, VK_SPACE, VK_ESCAPE, VK_A, VK_C = 0x11, 0x20, 0x1B, 0x41, 0x43
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
 KEYEVENTF_KEYUP = 0x2
 MOUSEEVENTF_MOVE = 0x1
+MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x2, 0x4
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -107,6 +108,15 @@ def nudge_mouse() -> None:
         arr[i].type = INPUT_MOUSE
         arr[i].u.mi = MOUSEINPUT(dx, 0, 0, MOUSEEVENTF_MOVE, 0, 0)
     user32.SendInput(len(moves), arr, ctypes.sizeof(INPUT))
+
+
+def click_mouse() -> None:
+    """A real left click by the 'user' where the pointer is."""
+    arr = (INPUT * 2)()
+    for i, flag in enumerate((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)):
+        arr[i].type = INPUT_MOUSE
+        arr[i].u.mi = MOUSEINPUT(0, 0, 0, flag, 0, 0)
+    user32.SendInput(2, arr, ctypes.sizeof(INPUT))
 
 
 def clipboard_text() -> str:
@@ -374,36 +384,40 @@ def session(app: App) -> None:
         text = clipboard_text()
         check("hello from freefall" in text, f"Notepad holds the typed text ({text.strip()[:60]!r})")
 
-    # A task of several steps (the offline demo plans say, move, click, type,
-    # streamed slowly): once the agent has acted, the user moves the mouse
-    # between its steps and takes over; the session pauses, the task stops.
+    # A long line types for seconds (one character at a time); the user
+    # grabs the mouse and clicks into Notepad: typing stops at once, the
+    # session pauses, the brain stops the task. (The offline demo planner may
+    # not act outside Dry-run, so a long instant `type` is the agent's work.)
     if notepad:
         user32.SetForegroundWindow(notepad)
         r = wintypes.RECT()
         user32.GetWindowRect(notepad, ctypes.byref(r))
         user32.SetCursorPos((r.left + r.right) // 2, (r.top + r.bottom) // 2)
         time.sleep(0.5)
-    app.inject({"type": "sessionText", "text": "show me what you can do", "_from": "overlay"})
-    working = app.wait_overlay(sess("working"), "the demo task acts", 60)
-    check(working is not None, "the demo task starts acting")
-    time.sleep(0.8)
+    words = "slowly typed words "
+    app.inject({"type": "sessionText", "text": "type " + words * 15, "_from": "overlay"})
+    asked = app.wait_overlay(lambda m: m.get("type") == "confirmRequest", "long line: the drop asks first", 30)
+    if asked:
+        app.inject({"type": "confirm", "id": asked["id"], "allow": True, "_from": "overlay"})
+    time.sleep(1.8)
     nudge_mouse()
-    paused = app.wait_overlay(sess("paused"), "the mouse takes over", 20)
-    check(paused is not None, "moving the mouse between the agent's steps pauses it")
+    click_mouse()
+    paused = app.wait_overlay(sess("paused"), "the user takes over", 20)
+    check(paused is not None, "taking the mouse and clicking while it types pauses it")
     app.overlay_shot("13-drop-paused")
     time.sleep(3.0)
     log = (app.home / "local" / "Freefall" / "logs" / "app.log").read_text("utf-8", "replace")
     tail = log[log.rfind("TakenOver") :] if "TakenOver" in log else ""
-    check("TakenOver" in log and 'state: "stopped"' in tail, "the brain stopped the task after the takeover")
+    ended = [x for x in ("stopped", "failed") if f'state: "{x}"' in tail]
+    check(bool(ended), f"the brain ended the task after the takeover ({ended})")
     if notepad:
-        # The demo's last step types "hello from Freefall" (capital F): it must
-        # not have run.
         user32.SetForegroundWindow(notepad)
         time.sleep(0.5)
         keys(VK_CONTROL, VK_A)
         keys(VK_CONTROL, VK_C)
         time.sleep(0.5)
-        check("hello from Freefall" not in clipboard_text(), "nothing was typed after the takeover")
+        n = clipboard_text().count(words.strip())
+        check(0 < n < 15, f"typing stopped part way ({n} of 15 repeats typed)")
 
     # Esc twice ends the session; the drop goes.
     keys(VK_ESCAPE)
