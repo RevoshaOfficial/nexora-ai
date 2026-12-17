@@ -9,6 +9,8 @@ import re
 import struct
 import subprocess
 import signal
+import socket
+import random
 import sys
 import time
 import unicodedata
@@ -349,6 +351,9 @@ class Session:
         self.downloads = {}
         self.browser_history = desktop.History()
         self.music_process = None
+        self.music_channel = self.music_reader = None
+        self.shuffling = False
+        self.last_adjustment = None
         self.music_file = None
         self.music_paused = False
         self.youtube_until = 0.0
@@ -714,7 +719,7 @@ class Session:
                               handsfree=handsfree is not None)
             words = wake.reply_words(router.strip(text)) if router and text else ""
             # A bare cancel remains an emergency stop outside a recorded prompt.
-            answer = wake.REPLIES.get(words) if prompt or words != "cancel" else None
+            answer = router.vocab.answers.get(words) if router and (prompt or words != "cancel") else None
             if handsfree is not None and answer and not prompt:
                 return  # unrelated conversation must not extend the wake window
             if handsfree is not None and not await self.handsfree.accept(router, text, handsfree, replying=bool(prompt)):
@@ -740,14 +745,14 @@ class Session:
             if answer:
                 await self.answer_prompt(prompt, answer)
                 return
-            if is_stop(text) or (router and is_stop(router.strip(text))):
+            if is_stop(text) or (router and (is_stop(router.strip(text)) or router.vocab.exact.get(words) == "stop")):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
                 voice_status = "stopped"
                 await self.stop()
                 return
-            if self.confirm_key or (prompt and wake.REPLY_START.match(words)):
+            if self.confirm_key or (prompt and router and router.vocab.reply_start.match(words)):
                 await self.assistant_notice("Please say just yes or no" if self.voice_prompt() else "Check the app")
                 return
             if router and self.turn_busy() and not (self.owner and self.job and not self.job.done()):
@@ -1220,6 +1225,11 @@ class Session:
 
     def stop_music(self):
         process, self.music_process = self.music_process, None
+        if self.music_reader:
+            self.music_reader.cancel()
+            self.music_reader = None
+        self.music_channel = None
+        self.shuffling = False
         self.music_file = None
         if process and process.poll() is None:
             with suppress(ProcessLookupError):
@@ -1262,21 +1272,30 @@ class Session:
         await self.assistant_notice("Started mpv · " + router.target(action)[:40])
         return True
 
-    def play_file(self, file):
+    def play_file(self, file, playlist=None):
         """After the safety gate, prefer audio-only mpv without changing desktop focus."""
         player = Path.home() / ".nix-profile/bin/mpv"
         if not player.is_file() or not file.is_file() or file.is_symlink() or file.name.startswith("."):
             return False
         self.stop_music()
+        channel, child = socket.socketpair()
+        channel.setblocking(False)
         try:
             self.music_process = subprocess.Popen(
                 [str(player), "--no-config", "--no-terminal", "--no-video", "--audio-display=no",
-                 "--load-scripts=no", "--no-ytdl", "--", str(file)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                 "--load-scripts=no", "--no-ytdl", f"--input-ipc-client=fd://{child.fileno()}", "--", str(file)],
+                pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except OSError:
+            channel.close()
             return False
+        finally:
+            child.close()
+        self.music_channel = channel
         self.music_file = file
+        self.shuffling = bool(playlist)
+        self.music_reader = asyncio.create_task(assistant.music.player_events(self, channel, playlist or []))
+        self.music_reader.add_done_callback(lambda task: channel.close())
         return True
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
@@ -1287,16 +1306,72 @@ class Session:
         router = assistant.current(self.cfg, self.platform) if user and key is None and provider is None else None
         if router:
             text = router.strip(text)
+            if self.owner and not routines.match(self.routines, text):
+                text = router.vocab.translate(text, router)
             if is_stop(text):
                 await self.stop()
                 return
             if self.owner:
+                label = text.casefold().strip(" .!?,")
+                if label in ("a bit more", "do that again") and self.last_adjustment:
+                    when, direction = self.last_adjustment
+                    if time.monotonic() - when < 15:
+                        text = "slightly " + direction if label == "a bit more" else "volume " + ("up" if direction == "louder" else "down")
+                if label == "a bit more" and text.casefold().strip(" .!?,") == label and not self.last_scroll:
+                    return await self.assistant_notice("What should I adjust?")
+                if label == "go to sleep":
+                    if self.handsfree.window:
+                        self.handsfree.window.reset()
+                        await self.handsfree.report()
+                    return await self.assistant_notice("Conversation ended")
+                if label == "lock screen" and (mode or self.mode) != "drive":
+                    return await self.assistant_notice("Lock Screen requires Drive and confirmation.")
+                if label == "download this":
+                    await self.choices.offer("MP3", "Download audio as MP3? Or say “as a video”.", None, router)
+                    return
+                if self.choices.pending and self.choices.pending[1] == "MP3" and label in (
+                    "as a video", "as video", "as mp4", "as audio", "as mp3", "as a song"
+                ):
+                    await self.choices.clear()
+                    text = "download this video" if label in ("as a video", "as video", "as mp4") else "download this song"
+                if download.allowed(self) and (mode is None or mode == self.mode) and "assistant.player" in self.capabilities:
+                    playing = self.music_process and self.music_process.poll() is None
+                    if label == "what is playing":
+                        return await self.assistant_notice(
+                            "Playing · " + assistant.music.caption(self.music_file) if playing else "No local song is playing")
+                    if label in ("play something", "shuffle music"):
+                        tracks = assistant.music.library(router)
+                        if not tracks:
+                            return await self.assistant_notice("No playable songs in MUSIC")
+                        selected_song = instant.Intent("song", text=random.choice(tracks),
+                                                       query="shuffle" if label == "shuffle music" else "")
+                    command = assistant.music.transport(label)
+                    if playing and self.shuffling and label in ("next song", "next", "skip", "previous song", "previous"):
+                        command = ["playlist-prev" if label.startswith("previous") else "playlist-next", "weak"]
+                    if command:
+                        if not playing or not self.music_channel:
+                            browser = desktop.browser(self.state.get("frontmost_bundle"))
+                            if browser and "assistant.localControls" in self.capabilities and not self.turn_busy():
+                                selected_song = instant.Intent("player", text=browser, operation="seek",
+                                                               query=str(command[1]), keys=("space",))
+                            else:
+                                return await self.assistant_notice("Start a local track or focus YouTube first")
+                    if command and not selected_song:
+                        try:
+                            if self.music_paused:
+                                self.music_process.send_signal(signal.SIGCONT)
+                                self.music_paused = False
+                            self.music_channel.sendall((json.dumps({"command": command}) + "\n").encode())
+                            return await self.assistant_notice("Requested · " + label)
+                        except OSError:
+                            return await self.assistant_notice("Player unavailable")
                 if re.fullmatch(r"(?:turn off|disable|stop) hands[ -]?free(?: mode)?[.!?]*", text, re.I):
                     await self.handsfree.disable()
                     await self.assistant_notice("Hands-free off")
                     return
                 if re.fullmatch(r"(?:clear|forget) (?:the |our )?(?:recent )?(?:context|conversation)[.!?]*", text, re.I):
                     self.browser_history.actions.clear()
+                    self.last_adjustment = None
                     self._history.clear()
                     self.guide_history.clear()
                     self.youtube_until = 0.0
@@ -1427,7 +1502,11 @@ class Session:
                     )
                 if intent and intent.kind == "clarify":
                     router.record(route, outcome="clarify")
-                    await self.assistant_notice(intent.text)
+                    if (intent.text.startswith("No MUSIC match") and "assistant.localControls" in self.capabilities
+                            and (play := assistant.music.PLAY.fullmatch(text)) and assistant.controls.allowed(play[1])):
+                        await self.choices.offer("Search", f"Search YouTube for “{play[1]}”?", play[1], router)
+                    else:
+                        await self.assistant_notice(intent.text)
                     return
                 if self.owner and (candidate := control.suggestion(router, intent)) is not None:
                     router.record("Native", outcome="clarify")
@@ -1674,6 +1753,8 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "lock_unavailable": "Lock Screen is unavailable in the Apple menu",
+        "confirmation_required": "This action requires confirmation",
         "video_unavailable": "YouTube playback could not be verified. Check the tab or choose a video",
         "video_ambiguous": "Several videos match. Please specify the artist or version",
         "focus_changed": "the active window changed",
@@ -1759,6 +1840,8 @@ class Session:
                     if (b.assistant_router and "assistant.player" in self.capabilities and self.owner
                             and not self.local and not self.private_capture and not self.target_app):
                         b.executor.audio_files = {step.text for step in intent.steps or (intent,) if step.kind == "song"}
+                        if intent.kind == "song" and intent.query == "shuffle":
+                            b.executor.playlist = [p for p in assistant.music.library(b.assistant_router) if p != intent.text]
                 for step in intent.steps or (intent,):
                     if step.kind == "browser":
                         b.executor.browser_bundle = step.text
@@ -1831,6 +1914,9 @@ class Session:
                     router.timings(route, b.timings)
                 if status == "done" and self.mode in ("drive", "background") and b and b.timings and b.timings[-1].dispatched_t:
                     self.browser_history.remember(intent, time.monotonic())
+                    self.last_adjustment = None
+                    if intent.keys in (("volumeup",), ("volumedown",)) and intent.operation != "volume":
+                        self.last_adjustment = (time.monotonic(), "louder" if intent.keys == ("volumeup",) else "quieter")
                 if route == "Local":
                     router.acknowledge(
                         t.title,
@@ -2073,6 +2159,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self.last_adjustment = None
         self.replies.close()
         self.browser_history.actions.clear()
         self.youtube_until = 0.0

@@ -177,6 +177,18 @@ extension Executor {
         let desired: Set<String>
         let trigger: Set<String>
         switch op {
+        case "seek":
+          guard let offset = Int(query), (-600...600).contains(offset),
+            let slider = web.first(maxNodes: 500, where: { node in
+              node.role == "AXSlider" && node.pid == web.pid &&
+                [node.title.lowercased(), node.label.lowercased()].contains("seek slider")
+            }), let position = (slider.attr(kAXValueAttribute) as? NSNumber)?.doubleValue,
+            let duration = (slider.attr(kAXMaxValueAttribute) as? NSNumber)?.doubleValue,
+            duration > 0, slider.isSettable(kAXValueAttribute), valid()
+          else { return fail }
+          let time = offset == 0 ? 0 : min(duration, max(0, position + Double(offset)))
+          guard slider.set(kAXValueAttribute, NSNumber(value: time)) else { return fail }
+          return ExecOutcome(ok: true, via: "youtube-seek", postedAt: self.clock.now())
         case "pause":
           desired = play
           trigger = pause

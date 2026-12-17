@@ -1,0 +1,30 @@
+{
+  "yes": [
+    "yes",
+    "yeah",
+    "yep",
+    "sure",
+    "go ahead",
+    "yup",
+    "absolutely",
+    "please do",
+    "do it",
+    "correct",
+    "that’s right",
+    "that's right",
+    "sounds good"
+  ],
+  "no": [
+    "no",
+    "nah",
+    "nope",
+    "cancel",
+    "don't",
+    "don’t",
+    "leave it",
+    "never mind",
+    "nevermind",
+    "forget it",
+    "not now"
+  ]
+}

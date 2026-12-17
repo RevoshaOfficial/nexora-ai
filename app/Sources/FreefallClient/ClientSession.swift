@@ -313,6 +313,10 @@ public final class ClientSession {
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
+            if let pending = self?.lockPrompt, pending.prompt == id {
+                self?.approvedLock = ok ? pending.command : nil
+                self?.lockPrompt = nil
+            }
             self?.onReplyClosed?(id)
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
         }
@@ -1024,10 +1028,26 @@ public final class ClientSession {
         return min(asked, cap)
     }
 
+    private var lockPrompt: (prompt: String, command: String)?
+    private var approvedLock: String?
     private var pendingWindow: (id: String, action: String, window: AXNode)?
 
     func confirm(_ r: ConfirmRequest) {
         pendingWindow = nil
+        approvedLock = nil
+        lockPrompt = nil
+        if r.lock_screen == true {
+            guard brainVerified, config.ownerToken != nil, config.mode == .drive, !config.isPrivate,
+                  !stopped, overlay != nil, let id = r.cmd_id else {
+                send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
+                return
+            }
+            lockPrompt = (r.confirm_id, id)
+            var request = r
+            request.summary = "Lock this Mac"
+            showConfirmation(request)
+            return
+        }
         if let action = r.window_action, (["front", "kitty"].contains(action) || action.hasPrefix("app:")),
            let id = r.cmd_id, config.mode != .dryRun {
             let ticket = generation
@@ -1323,6 +1343,8 @@ public final class ClientSession {
         }
         let window = pendingWindow.flatMap { $0.id == cmd.cmd_id && $0.action == cmd.window_action ? $0.window : nil }
         pendingWindow = nil
+        let lockAllowed = approvedLock == cmd.cmd_id && config.mode == .drive && !config.isPrivate
+        approvedLock = nil
         // Snapshot screen geometry on the main thread. The serial input queue
         // must never synchronously wait on the main queue during Stop.
         let areas: [CGRect] = cmd.scoped_kind == "window" || cmd.local_control != nil ? NSScreen.screens.map { screen in
@@ -1334,6 +1356,13 @@ public final class ClientSession {
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             if let control = cmd.local_control {
+                if control["op"] == "lock_screen" && !lockAllowed {
+                    DispatchQueue.main.async {
+                        guard self.generation == ticket else { return }
+                        self.finish(cmd, ControlRun.failure("confirmation_required"))
+                    }
+                    return
+                }
                 backend.localControl(control, command: command, approved: window, areas: areas, queue: self.work,
                                      active: { self.generation == ticket }) { out in
                     DispatchQueue.main.async {
@@ -1446,6 +1475,8 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
+        lockPrompt = nil
+        approvedLock = nil
         pendingWindow = nil
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false

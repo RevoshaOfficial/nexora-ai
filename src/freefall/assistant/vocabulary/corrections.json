@@ -1,0 +1,70 @@
+{
+  "thanks": [
+    "thanks",
+    "thank you",
+    "perfect",
+    "brilliant",
+    "cheers",
+    "nice one",
+    "much appreciated"
+  ],
+  "go to sleep": [
+    "that's all",
+    "that’s all",
+    "that'll do",
+    "that’ll do",
+    "we're done",
+    "we’re done",
+    "end conversation",
+    "hang on",
+    "give me a second",
+    "wait"
+  ],
+  "do that again": [
+    "repeat that",
+    "one more time",
+    "do it again",
+    "again",
+    "same again"
+  ],
+  "a bit more": [
+    "a little more",
+    "a bit more",
+    "some more"
+  ],
+  "correction": [
+    "actually",
+    "i meant",
+    "sorry i meant",
+    "no i said",
+    "sorry, i meant",
+    "no, i said",
+    "actually i meant"
+  ],
+  "polite": [
+    "can you",
+    "would you",
+    "could you",
+    "please",
+    "can we",
+    "could we",
+    "let's",
+    "let’s",
+    "would you mind",
+    "i want you to"
+  ],
+  "connector": [
+    "and",
+    "and then",
+    "then",
+    "also",
+    "after that",
+    "and also",
+    "and after that"
+  ],
+  "stop": [
+    "stop everything",
+    "emergency stop",
+    "abort"
+  ]
+}

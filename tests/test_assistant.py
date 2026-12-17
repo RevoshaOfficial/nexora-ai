@@ -583,6 +583,8 @@ def test_music_pair(router, monkeypatch, first_ok):
 
 REPLY_CASES = [
     ("Yes.", "yes"), ("Yeah!", "yes"), ("YEP", "yes"), ("Sure.", "yes"), ("Go   ahead!", "yes"),
+    ("Absolutely!", "yes"), ("Please do", "yes"), ("Go ahead", "yes"), ("Do it", "yes"),
+    ("Not now", "no"), ("Never mind", "no"), ("Leave it", "no"),
     ("No.", "no"), ("Nah", "no"), ("Nope!", "no"), ("Cancel.", "no"),
 ]
 
@@ -639,6 +641,7 @@ def test_automatic_reply_isolated_from_commands_and_wake(router, monkeypatch, sp
 
     monkeypatch.setattr(assistant, "current", lambda *a: router)
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", wake.SPEECH_URL)
+    monkeypatch.setattr(wake, "current", lambda *a: router)
     monkeypatch.setattr(wake, "load_speech_detector", lambda: None)
     stt = AsyncMock(side_effect=["go ahead and open Safari", "yeah, but wait", spoken])
     monkeypatch.setattr(LocalWhisper, "transcribe", stt)

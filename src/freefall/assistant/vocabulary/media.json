@@ -1,0 +1,126 @@
+{
+  "play {target}": [
+    "play",
+    "put on",
+    "listen to",
+    "play me",
+    "put some music on by",
+    "queue up"
+  ],
+  "play something": [
+    "play anything",
+    "play a random song",
+    "surprise me with a song",
+    "play some music",
+    "pick a song",
+    "put something on",
+    "pick a random track"
+  ],
+  "shuffle music": [
+    "shuffle",
+    "shuffle my music",
+    "shuffle my songs",
+    "shuffle my library"
+  ],
+  "next song": [
+    "change the song",
+    "skip this song",
+    "next one",
+    "skip this",
+    "skip track"
+  ],
+  "previous song": [
+    "go back a song",
+    "last track",
+    "previous one"
+  ],
+  "restart track": [
+    "play that again",
+    "play it again",
+    "start over",
+    "start this song again",
+    "restart song",
+    "from the beginning",
+    "play this again",
+    "restart the song",
+    "repeat this song",
+    "replay that"
+  ],
+  "what is playing": [
+    "what's playing",
+    "what’s playing",
+    "what song is this",
+    "name this track",
+    "what is this song",
+    "now playing",
+    "what track is this",
+    "what’s this song called"
+  ],
+  "pause": [
+    "hold on",
+    "pause that",
+    "pause it",
+    "pause the track",
+    "pause playback",
+    "pause this"
+  ],
+  "resume": [
+    "continue",
+    "carry on",
+    "unpause",
+    "resume it",
+    "keep playing",
+    "keep going with the music"
+  ],
+  "volume up": [
+    "louder",
+    "turn it up",
+    "turn up the sound",
+    "increase volume",
+    "turn that up",
+    "crank it up"
+  ],
+  "volume down": [
+    "quieter",
+    "turn it down",
+    "lower the volume",
+    "turn down the sound",
+    "decrease volume",
+    "keep it down",
+    "turn that down"
+  ],
+  "slightly louder": [
+    "a little louder",
+    "a bit louder",
+    "slightly louder"
+  ],
+  "slightly quieter": [
+    "a little quieter",
+    "a bit quieter",
+    "slightly quieter"
+  ],
+  "mute": [
+    "silence",
+    "mute the sound",
+    "mute audio"
+  ],
+  "download this song": [
+    "download this track",
+    "save the audio",
+    "save as mp3",
+    "download this audio",
+    "save this as audio",
+    "download this as audio"
+  ],
+  "download this video": [
+    "save the video",
+    "save as mp4",
+    "download the clip",
+    "download this as a video",
+    "save this as a video"
+  ],
+  "stop music": [
+    "stop the music",
+    "stop playing music"
+  ]
+}

@@ -1,0 +1,133 @@
+{
+  "new tab": [
+    "open another tab",
+    "another tab",
+    "fresh tab",
+    "make a new tab",
+    "give me a fresh tab",
+    "another browser tab"
+  ],
+  "close tab": [
+    "close this tab",
+    "close the tab",
+    "close current tab",
+    "shut this tab"
+  ],
+  "reopen tab": [
+    "bring that tab back",
+    "restore my tab",
+    "undo close tab",
+    "reopen last tab",
+    "oops bring that tab back",
+    "undo closing that tab"
+  ],
+  "next tab": [
+    "tab right",
+    "one tab right",
+    "move one tab right",
+    "go right a tab"
+  ],
+  "previous tab": [
+    "tab left",
+    "one tab left",
+    "move one tab left",
+    "go left a tab"
+  ],
+  "hard refresh": [
+    "force refresh",
+    "hard reload",
+    "reload without cache"
+  ],
+  "copy link": [
+    "copy this link",
+    "copy page link",
+    "copy the url",
+    "copy this url",
+    "copy the address",
+    "grab this link",
+    "copy page address"
+  ],
+  "browser downloads": [
+    "show browser downloads",
+    "open browser downloads",
+    "show downloads"
+  ],
+  "bookmark": [
+    "bookmark this",
+    "bookmark this page",
+    "add a bookmark",
+    "save this page to bookmarks"
+  ],
+  "history": [
+    "show history",
+    "open history",
+    "browser history"
+  ],
+  "private window": [
+    "open a private window",
+    "incognito window",
+    "private browsing"
+  ],
+  "address bar": [
+    "go to the address bar",
+    "select address",
+    "focus address bar"
+  ],
+  "top": [
+    "take me to the top",
+    "back to the top"
+  ],
+  "bottom": [
+    "take me to the bottom"
+  ],
+  "go back": [
+    "previous page please",
+    "back one page"
+  ],
+  "go forward": [
+    "forward one page"
+  ],
+  "play the first video": [
+    "play the first one",
+    "play the top result",
+    "play first result",
+    "first result",
+    "play the top one"
+  ],
+  "refresh": [
+    "refresh this",
+    "reload this"
+  ],
+  "scroll down a bit": [
+    "down a little",
+    "scroll a little lower"
+  ],
+  "scroll up a bit": [
+    "up a little",
+    "scroll a little higher"
+  ],
+  "zoom in": [
+    "enlarge this page"
+  ],
+  "zoom out": [
+    "shrink this page"
+  ],
+  "reset zoom": [
+    "actual size"
+  ],
+  "next match": [
+    "find next",
+    "next occurrence"
+  ],
+  "previous match": [
+    "find previous",
+    "previous occurrence"
+  ],
+  "close find": [
+    "dismiss find"
+  ],
+  "skip this ad": [
+    "skip advert",
+    "skip the ad"
+  ]
+}

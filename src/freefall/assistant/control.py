@@ -121,6 +121,10 @@ class Choices:
                 await s.assistant_notice("Could not save. Check aliases.json.")
                 return
             await s.assistant_notice("Saved “" + value[0] + "”")
+        elif kind == "Search" and action == kind:
+            await s.start("search YouTube for " + value, user=True)
+        elif kind == "MP3" and action == kind:
+            await s.start("download this song", user=True)
         elif kind == "Open" and action == kind:
             await s.start("open " + value, user=True)
         elif kind == "Switch task" and action in ("Switch task", "Do next"):
