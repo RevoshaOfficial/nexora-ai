@@ -327,6 +327,9 @@ pub enum SessionInput {
     End,
 }
 
+/// Checks the brain's owner answer (session.created's owner_proof).
+pub type OwnerCheck = Box<dyn Fn(Option<&str>) -> bool>;
+
 /// A live session's settings (the Windows app).
 pub struct SessionOptions {
     pub brain: String,
@@ -337,7 +340,7 @@ pub struct SessionOptions {
     pub owner: Option<(String, String)>,
     /// Checks the brain's owner answer in session.created. A brain that
     /// cannot prove it is the one the app started gets no session.
-    pub verify_owner: Option<Box<dyn Fn(Option<&str>) -> bool>>,
+    pub verify_owner: Option<OwnerCheck>,
 }
 
 /// The app's side of a live session.
