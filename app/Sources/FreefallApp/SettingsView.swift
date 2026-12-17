@@ -219,6 +219,7 @@ struct SettingsView: View {
                         .font(T.caption).foregroundStyle(P.ink3)
                 }
             }
+            OpenCodeKeyField(state: state)
             OpenCodeModelChooser(state: state)
             Text("Use an OpenCode API key from Console > Account > Personal API keys (or a service account key). OpenCode Models draws on workspace credits; Go covers Go, Go Plus and Go Teams.")
                 .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)

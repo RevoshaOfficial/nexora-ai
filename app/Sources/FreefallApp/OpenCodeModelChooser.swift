@@ -1,5 +1,61 @@
+import FreefallClient
 import FreefallCore
 import SwiftUI
+
+/// The OpenCode API key, right next to the plan and model scan, so the user
+/// does not have to find OPENCODE_API_KEY in the generic API keys picker.
+struct OpenCodeKeyField: View {
+    @ObservedObject var state: AppState
+    @ViewState private var draft = KeychainDraft()
+    @Environment(\.onboardingStatic) private var isStatic
+
+    var saved: Bool { state.keyIsSaved(OpenCode.keyAccount) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text("OpenCode API key").font(.callout.weight(.semibold))
+                if saved && !draft.replacing {
+                    Label("Saved in Keychain", systemImage: "checkmark.circle.fill")
+                        .font(.callout).foregroundStyle(P.landed)
+                    Button("Replace") { draft.beginReplacement() }
+                        .obControl("Replace OpenCode API key", hint: "Paste a new OpenCode API key")
+                } else {
+                    Group {
+                        if isStatic {
+                            OBFieldLook(text: "Paste your OpenCode API key", placeholder: true).frame(width: 240)
+                        } else {
+                            SecureField("Paste your OpenCode API key (oc_sk_...)", text: $draft.value)
+                                .textFieldStyle(.roundedBorder).frame(width: 260)
+                                .onSubmit(save)
+                        }
+                    }
+                    .obControl("OpenCode API key",
+                               hint: "Your OpenCode Console API key (oc_sk_...). Saved in the login Keychain, never to a file. Return saves it.")
+                    Button("Save key", action: save)
+                        .disabled(!draft.canSave)
+                        .obControl("Save OpenCode API key",
+                                   hint: "Saves the key to the login Keychain and scans the selected plan's models.")
+                    if saved {
+                        Button("Cancel") { draft = KeychainDraft() }
+                            .obControl("Cancel replacing OpenCode key", hint: "Keeps the saved OpenCode key.")
+                    }
+                }
+            }
+            if draft.saveFailed {
+                Text("Could not save to Keychain. Try again.").foregroundStyle(.red)
+            }
+            Text("From OpenCode Console > Account > Personal API keys (or a Service accounts key). Kept as OPENCODE_API_KEY in your login Keychain.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    func save() {
+        guard draft.save(using: { KeychainStore.save($0, account: OpenCode.keyAccount) }) else { return }
+        state.keySaved(account: OpenCode.keyAccount)
+    }
+}
 
 /// The result of scanning OpenCode's model list with the user's API key: a
 /// searchable list of every chat model the selected plan/key can use. Picking
@@ -64,9 +120,9 @@ struct OpenCodeModelChooser: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .obLabel("Save your OpenCode API key, then scan to list models.")
         case .missingKey:
-            Text("Save your OpenCode API key first (API keys below or in onboarding).")
+            Text("Paste your OpenCode API key above, then scan to list models.")
                 .font(.callout).foregroundStyle(.secondary)
-                .obLabel("Save your OpenCode API key first.")
+                .obLabel("Paste your OpenCode API key above, then scan to list models.")
         case .scanning:
             HStack(spacing: 6) {
                 if !isStatic { ProgressView().controlSize(.small) }
