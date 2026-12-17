@@ -145,9 +145,13 @@ final class AppState: ObservableObject {
                 session = nil
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
-                // Live sends no request that would reconnect: without a new
-                // session its open mic would stream to nothing.
-                if live { connect() }
+                // A closed session is replaced at once when one can be (Live
+                // sends no request that would reconnect, and without a new
+                // session its open mic streams to nothing); otherwise the app
+                // stays "Not connected" until the next request or a relaunch
+                // (public #1359). A first-look demo session (disclosure not
+                // yet accepted) only ends.
+                if live || disclosureAccepted { connect() }
             }
         }
     }

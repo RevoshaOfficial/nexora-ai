@@ -41,3 +41,18 @@ import Testing
     state.connect()
     #expect(state.status == .unreachable("The brain could not start.") && !state.live)
 }
+
+/// A mode change must replace the session it closed, not only when Live is
+/// on: a Background/Drive toggle otherwise leaves "Not connected" until the
+/// next request or a relaunch (public #1359).
+@MainActor @Test func aModeChangeWithAnOpenSessionReconnectsWithoutLive() {
+    let state = onboardingState()
+    state.brainURL = "ws://10.0.0.9:8765/v1/session"  // not local: openSession is immediate
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+    state.mode = .background
+    state.session = ClientSession(config: SessionConfig())  // an open session, no Live
+
+    state.mode = .drive
+
+    #expect(state.session != nil)  // replaced, not left closed
+}
