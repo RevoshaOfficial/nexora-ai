@@ -176,6 +176,9 @@ def log(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+SPARK_FALLBACK = "Unable to figure that out right now."
+
+
 def failure_message(result) -> str:
     """What the user sees when a planned task ends without `done`: the
     status in plain words, plus the error when there is one (keys scrubbed,
@@ -1470,9 +1473,8 @@ class Session:
                 return self.start_instant(text, intent, mode, decider, user=user, table=table, route=route)
         self.browser_history.actions.clear()
         if user and not routine and not provider and self.health and not await self.health.wait("spark", 1):
-            await self.emit(
-                "error", code="spark", message=f"Spark {self.health.state['spark']} · Mac shortcuts available"
-            )
+            await self.assistant_notice(SPARK_FALLBACK)
+            await self.label("Listening")
             return
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
@@ -1640,7 +1642,10 @@ class Session:
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
-                await self.emit("error", code=result.status, message=message)
+                if router and getattr(result, "failed_model", ""):
+                    await self.assistant_notice(SPARK_FALLBACK)
+                else:
+                    await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
