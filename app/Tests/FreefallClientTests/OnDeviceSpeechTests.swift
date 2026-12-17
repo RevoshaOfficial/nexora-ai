@@ -151,11 +151,30 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(errors().isEmpty)
     }
 
+    @Test func aTaskEndingWhileTheNextTranscriptionIsPendingLosesNoFallback() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A transcribes and starts a task
+        s.handle(Envelope(type: EventType.taskUpdated, ts: 0, data: ["task_id": .number(1), "state": .string("active"),
+                                                                    "title": .string("open safari")]))
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Thinking")]))
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // B, released while A runs
+        s.endAudio()
+        // A finishes before B's transcription is answered.
+        s.handle(Envelope(type: EventType.taskUpdated, ts: 1, data: ["task_id": .number(1), "state": .string("done"),
+                                                                   "title": .string("open safari")]))
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": .string("Listening")]))
+        audioError(s, fallback: true)  // B
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8])])
+    }
+
     @Test func aRecordingTheBrainAnsweredIsNotOfferedToALaterFallback() async throws {
         let r = FakeRecognizer()
         let (s, _, _) = session(r)
         talk(s)  // A
-        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Thinking")]))
+        audioError(s, fallback: nil)  // A was answered (no speech heard, no fallback offered)
         s.beginTalk()
         s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // B
         s.endAudio()

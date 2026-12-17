@@ -525,6 +525,11 @@ public final class ClientSession {
     /// Recordings already sent to the brain wait in order for its answer:
     /// transcription is one at a time, so a later push to talk that was
     /// refused as busy must not take the place of the one it did not hear.
+    /// A recording is answered when its transcription starts a task (an
+    /// active task.updated, or the Thinking label just before the planner
+    /// runs) or when an audio error answers it. A task finishing is not a
+    /// sign that a newer recording was transcribed: it may have been
+    /// released while that task was still running.
     final class TalkAudio: @unchecked Sendable {
         private let lock = NSLock()
         private var pcm = Data()
@@ -556,7 +561,7 @@ public final class ClientSession {
         /// The newest recording was refused before transcription (busy or
         /// empty): it must not be offered to the on-device fallback.
         func dropNewest() { lock.withLock { if !waiting.isEmpty { waiting.removeLast() } } }
-        /// The oldest recording was answered without needing the fallback.
+        /// The oldest recording was transcribed: the task its text started is now active.
         func settleOldest() { lock.withLock { if !waiting.isEmpty { waiting.removeFirst() } } }
         var copy: Data { lock.withLock { pcm } }
     }
@@ -925,9 +930,9 @@ public final class ClientSession {
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
-                // A successful transcription shows up as the next task or
-                // label change; its recording is answered now.
-                talk.settleOldest()
+                // The planner starting is the sign that a transcription
+                // succeeded and was handed over; a task ending is not.
+                if l.label == "Thinking" || l.label == "Working" { talk.settleOldest() }
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
@@ -968,8 +973,8 @@ public final class ClientSession {
         case EventType.say:
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
-            talk.settleOldest()
             if let t = try? env.payload(TaskUpdated.self) {
+                if t.state == "active" { talk.settleOldest() }
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
@@ -1007,7 +1012,7 @@ public final class ClientSession {
                 } else if e.code == "audio_busy" || e.code == "audio_empty" {
                     talk.dropNewest()  // refused, never the fallback's recording
                 } else if e.code == "audio" || e.code == "missing_key" {
-                    talk.settleOldest()  // answered: the brain will not ask about it again
+                    talk.takeOldest()  // answered: this recording will not need the fallback
                 }
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.
