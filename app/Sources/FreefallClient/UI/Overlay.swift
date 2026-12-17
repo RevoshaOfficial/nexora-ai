@@ -92,6 +92,12 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
+            if origin == .zero, model.confirm == nil, let caption = model.voiceCaption {
+                VoiceCard(caption: caption, time: pose.time)
+                    .frame(width: min(400, max(1, size.width - 32)))
+                    .position(x: size.width / 2, y: max(80, size.height - 136))
+                    .allowsHitTesting(false)
+            }
             if onThisScreen {
                 if model.visible {
                     BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,

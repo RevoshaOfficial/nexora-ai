@@ -19,6 +19,12 @@ COMMAND = re.compile(
 )
 
 
+def caption_text(text):
+    if re.search(r"\b(type|dictate|password|passcode|token|secret|pin|key)\b|\d{4}|https?://", text, re.I):
+        return "Voice command"
+    return text[:100]
+
+
 def interpret(router, text, first):
     """A wake hit alone never authorizes a planner task."""
     clean = router.strip(text)
