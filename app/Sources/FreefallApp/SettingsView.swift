@@ -22,8 +22,6 @@ struct SettingsView: View {
 
     @ObservedObject var state: AppState
     @ViewState var pane: Pane? = .general
-    @StateObject var mic = MicrophonePermission()
-    @StateObject var permissions = PermissionsModel()
     @StateObject var appNotes = AppNotesModel()
     @ViewState var reportNote: String?
     @ViewState var noteApp = ""
@@ -274,36 +272,8 @@ struct SettingsView: View {
             }
             memorySection
             appNotesSection
-            Section(header: FormHeader("Permissions")) {
-                let granted = state.currentPermissions()
-                permissionRow("Screen Recording", granted.screenRecordingWorks) {
-                    PermissionsModel.open("Privacy_ScreenCapture")
-                }
-                permissionRow(ControlPermission.name(), granted.accessibility) {
-                    PermissionsModel.open("Privacy_Accessibility")
-                }
-                if let note = ControlPermission.note() {
-                    Text(note).font(T.callout).foregroundStyle(P.ink2)
-                }
-                if let stale = InputReadiness.staleGrantNote(granted) {
-                    Text(stale).font(T.callout).foregroundStyle(P.ink2)
-                }
-                permissionRow("Microphone", mic.status == .authorized,
-                              button: mic.status == .notDetermined ? "Allow" : "Open") {
-                    Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
-                }
-                .disabled(mic.requesting)
-            }
-            .onAppear { refreshPermissions() }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                refreshPermissions()
-            }
+            PrivacyPermissionsSection(read: { state.currentPermissions() })
         }
-    }
-
-    private func refreshPermissions() {
-        permissions.refresh()
-        mic.refresh()
     }
 
     /// Running apps for the Private mode picker, keeping the saved one listed.
@@ -311,15 +281,6 @@ struct SettingsView: View {
         var apps = AppState.shareableApps()
         if !saved.isEmpty, !apps.contains(saved) { apps.insert(saved, at: 0) }
         return apps
-    }
-
-    func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
-        LabeledContent(name) {
-            HStack {
-                Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
-                Button(button, action: action)
-            }
-        }
     }
 
     var shortcuts: some View {
@@ -572,6 +533,54 @@ struct SettingsView: View {
                     if let reportNote { Text(reportNote).font(T.caption).foregroundStyle(P.ink2) }
                 }
                 Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+    }
+}
+
+
+struct PrivacyPermissionsSection: View {
+    let read: () -> InputReadiness.Permissions
+    @ViewState private var grants: InputReadiness.Permissions?
+    @StateObject private var mic = MicrophonePermission()
+
+    var body: some View {
+        Section(header: FormHeader("Permissions")) {
+            let granted = grants ?? read()
+            permissionRow("Screen Recording", granted.screenRecordingWorks) {
+                PermissionsModel.open("Privacy_ScreenCapture")
+            }
+            permissionRow(ControlPermission.name(), granted.accessibility) {
+                PermissionsModel.open("Privacy_Accessibility")
+            }
+            if let note = ControlPermission.note() {
+                Text(note).font(T.callout).foregroundStyle(P.ink2)
+            }
+            if let stale = InputReadiness.staleGrantNote(granted) {
+                Text(stale).font(T.callout).foregroundStyle(P.ink2)
+            }
+            permissionRow("Microphone", mic.status == .authorized,
+                          button: mic.status == .notDetermined ? "Allow" : "Open") {
+                Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
+            }
+            .disabled(mic.requesting)
+        }
+        .onAppear { refreshPermissions() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissions()
+        }
+    }
+
+    private func refreshPermissions() {
+        grants = read()
+        mic.refresh()
+    }
+
+    func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
+        LabeledContent(name) {
+            HStack {
+                Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
+                Button(button, action: action)
             }
         }
     }
