@@ -422,7 +422,6 @@ final class AppState: ObservableObject {
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic: any MicrophoneStreaming
-    lazy var startTalkInput: () throws -> Void = { [unowned self] in try mic.start() }
     var audioSeq: UInt32 = 0
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
     var audioClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -1370,7 +1369,7 @@ final class AppState: ObservableObject {
         session.beginTalk()
         beginAudioCapture(requiresLive: false)
         do {
-            try startTalkInput()
+            try mic.start()
             listening = true
             overlay.model.set(state: .listening)
         } catch {
