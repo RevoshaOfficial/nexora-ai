@@ -31,6 +31,7 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
+use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
@@ -85,16 +86,35 @@ pub fn main() -> i32 {
 fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
     // A --private app that is not there, or is refused, is said before a
     // brain starts or the disclosure says it is shared.
-    let target = private_target(a)?;
+    // A run without --text binds no app (see below), so it looks for none.
+    let target = if a.text.is_some() { private_target(a)? } else { None };
     let exe = std::env::current_exe().unwrap_or_default();
-    let mut started = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    let mut started = ensured.started;
     if let Some(b) = &started {
         for note in b.notes() {
             eprintln!("brain: {note}");
         }
     }
-    eprintln!("{}", disclosure(a));
-    let result = real(a, target, print);
+    // The brain may listen on the next free port (another program held the asked one).
+    let a = &Args {
+        brain: ensured.url,
+        ..a.clone()
+    };
+    let owner_token = ensured.owner_token;
+    // A run without --text only checks the connection: no capture backend,
+    // no input hooks; the fake ones stand in and no frame is sent. It still
+    // proves the token of the brain this run started.
+    let result = if a.text.is_none() {
+        let backends = fakes::backends(None).0;
+        let hooks = RunHooks {
+            owner_token,
+            ..RunHooks::fake()
+        };
+        runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
+    } else {
+        real(a, target, owner_token, print)
+    };
     match &mut started {
         // The brain this run started: if it died, its own output says why.
         Some(b) => result.map_err(|e| match b.exited() {
@@ -127,7 +147,12 @@ fn private_target(_: &Args) -> Result<Option<TargetBinding>, String> {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, target: Option<TargetBinding>, output: impl FnMut(String)) -> Result<(), String> {
+fn real(
+    a: &Args,
+    target: Option<TargetBinding>,
+    owner_token: Option<String>,
+    output: impl FnMut(String),
+) -> Result<(), String> {
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
@@ -135,15 +160,20 @@ fn real(a: &Args, target: Option<TargetBinding>, output: impl FnMut(String)) -> 
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
+        // What is shared, printed once the user said yes.
+        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        owner_token,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
 
 #[cfg(not(windows))]
-fn real(_: &Args, _: Option<TargetBinding>, _: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, _: Option<TargetBinding>, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        consent: Some(Gate::terminal(a.yes)),
+        owner_token,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -186,7 +216,7 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), |_| {})
+            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
                 .unwrap_err()
                 .contains("Windows only")
         );
