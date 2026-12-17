@@ -10,6 +10,7 @@ dest="$stage/Freefall.app"
 mkdir -p "$dest/Contents/MacOS" "$dest/Contents/Resources"
 cp app/.build/release/FreefallApp "$dest/Contents/MacOS/Freefall"
 cp app/Resources/Freefall-Info.plist "$dest/Contents/Info.plist"
+cp assets/stripe-icon.png "$dest/Contents/Resources/"
 cp app/Resources/AppIcon.icns "$dest/Contents/Resources/"
 plutil -insert FreefallSparkModel -string "${FREEFALL_SPARK_MODEL:-holo4-27b}" "$dest/Contents/Info.plist"
 # Sign with FREEFALL_SIGN_ID if set, else your first "Apple Development" certificate

@@ -27,6 +27,53 @@ struct VoiceActionTests {
         #expect(Executor.songURL(song.path, config: config) == nil)
     }
 
+    @Test func volumeStepIsBoundedAndDryRunOnlyReports() {
+        #expect(Executor.volumeStep(0.5, up: false) == 0.4375)
+        #expect(Executor.volumeStep(0.98, up: true) == 1)
+        #expect(Executor.volumeStep(0, up: false) == 0)
+        let cmd = Command.press(keys: ["volumedown"])
+        let dry = Executor(mode: .dryRun).windowAction("volumedown", command: cmd, approved: nil, active: { true })
+        #expect(dry.ok && dry.via == "dry-run")
+    }
+
+    @Test func scopedWindowShortcutsRefuseUnsupportedModesAndChords() {
+        let close = Command.press(keys: ["cmd", "w"])
+        for action in ["kitty", "front", "pause"] {
+            let cmd = action == "pause" ? Command.press(keys: ["space"]) : close
+            #expect(Executor(mode: .dryRun).windowAction(action, command: cmd, approved: nil, active: { true }).ok)
+            #expect(!Executor(mode: .guide).windowAction(action, command: cmd, approved: nil, active: { true }).ok)
+            #expect(!Executor(mode: .dryRun, targetApp: "Safari").windowAction(action, command: cmd, approved: nil, active: { true }).ok)
+            #expect(!Executor(mode: .dryRun).windowAction(action, command: .press(keys: ["cmd", "q"]), approved: nil, active: { true }).ok)
+        }
+    }
+
+    @Test @MainActor func voiceCaptionSurvivesHiddenBuddyAndIdleReset() {
+        let model = BuddyModel()
+        model.visible = false
+        model.caption("Checking command…", heard: "Open Blackboard")
+        model.caption("Opened Blackboard")
+        model.setLabel("Idle")
+        #expect(model.voiceCaption?.heard == "Open Blackboard")
+        #expect(model.voiceCaption?.status == "Opened Blackboard")
+        model.advance(pointer: .zero, now: BuddyModel.now + 5)
+        #expect(model.voiceCaption == nil)
+    }
+
+    @Test @MainActor func captionWireKeepsRecognitionAndOutcomeTogether() {
+        let overlay = OverlayController()
+        overlay.model.visible = false
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        session.handle(Envelope(type: "assistant.caption", ts: 0, data: ["heard": "Open dash Blackboard", "preview": "yes"]))
+        #expect(overlay.model.voiceCaption?.stage == "PREVIEW")
+        session.handle(Envelope(type: "assistant.caption", ts: 1, data: ["heard": "Open dash Blackboard"]))
+        session.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": "Working", "detail": "Opening Blackboard…"]))
+        #expect(overlay.model.voiceCaption?.status == "Opening Blackboard…")
+        session.handle(Envelope(type: EventType.liveTranscript, ts: 3, data: ["role": "agent", "text": "Opened Blackboard", "final": true]))
+        session.handle(Envelope(type: EventType.labelUpdated, ts: 4, data: ["label": "Listening"]))
+        #expect(overlay.model.voiceCaption?.stage == "DONE")
+        #expect(overlay.model.voiceCaption?.heard == "Open dash Blackboard")
+    }
+
     @Test func scopedCloseNeverPostsGlobalKeys() throws {
         let cmd = try #require(CommandParser.parse("press cmd+w")?.command)
         #expect(Executor(mode: .dryRun).closeClaude(cmd).ok)

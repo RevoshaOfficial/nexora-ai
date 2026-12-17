@@ -142,9 +142,17 @@ struct PopoverView: View {
         .accessibilityElement(children: .combine)
     }
 
+    static let stripe = Bundle.main.url(forResource: "stripe-icon", withExtension: "png")
+        .flatMap { NSImage(contentsOf: $0) }
+
     var header: some View {
         HStack(spacing: 8) {
-            DropMark(size: 16)
+            if let icon = Self.stripe {
+                Image(nsImage: icon).resizable().interpolation(.none).frame(width: 24, height: 24)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            } else {
+                DropMark(size: 16)
+            }
             Text("Yo Chat").font(T.headline).foregroundStyle(P.ink)
             Spacer()
             HStack(spacing: 5) {
