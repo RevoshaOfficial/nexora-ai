@@ -528,3 +528,203 @@ def test_new_keyword_prefix(router):
 
     assert interpret(router, "Hey Chat, open Gmail", True) == "command"
     assert interpret(router, "Hey, Chat.", True) == "awake"
+
+
+@pytest.mark.parametrize("phrase", ["close-cord!", "Close-clude!", "close Claude", "close clawed."])
+def test_claude_window(router, phrase):
+    intent, route, _ = asyncio.run(router.route(phrase))
+    assert route == "Native" and intent.kind == "close_claude"
+    assert instant.plan(intent, 100, 100, None) == ["press cmd+w"]
+
+
+@pytest.mark.parametrize("first_ok", [True, False])
+def test_music_pair(router, monkeypatch, first_ok):
+    path = assistant.ROOT / "config/aliases.json"
+    cfg = json.loads(path.read_text())
+    song = assistant.ROOT / "Olivia Rodrigo - the cure Official Music Video.mp3"
+    song.touch()
+    cfg["folders"]["music"] = str(song.parent)
+    cfg["songs"] = {"the cure": song.name}
+    path.write_text(json.dumps(cfg))
+    r = assistant.load(assistant.ROOT)
+    monkeypatch.setattr(assistant, "current", lambda *a: r)
+    assert asyncio.run(r.route("Play the cure!"))[0].text == str(song)
+    assert asyncio.run(r.route("open Claude and research cars"))[1] == "Spark"
+    dictated = asyncio.run(r.route("type open Claude and play the cure"))[0]
+    assert dictated is None or dictated.kind == "type"
+
+    async def go():
+        async with client("drive") as (ws, s):
+            await send(ws, "input.text.append", text="Yo Chat, open Claude, and play the cure.")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'open "Claude"'
+            await ack(ws, first, ok=first_ok, error=None if first_ok else "open_failed")
+            if first_ok:
+                second = (await until(ws, "computer.commands"))["cmds"][0]
+                assert second["line"] == f'open "{song}"'
+                await ack(ws, second)
+                assert "The Cure" in (await until(ws, "live.transcript"))["text"]
+            else:
+                await until(ws, "error", code="instant")
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 4))
+    cfg["songs"]["the cure"] = "../wrong.mp3"
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError):
+        assistant.load(assistant.ROOT)
+
+
+def test_claude_close_is_confirmed_and_scoped(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.closeClaude")
+            await send(ws, "input.text.append", text="Chat, close-cord!")
+            q = await until(ws, "confirm.request")
+            assert "Close Claude window" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["close_claude"] and c["line"] == "press cmd+w"
+            await ack(ws, c)
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_title_index_and_youtube(router):
+    from freefall.assistant import music
+
+    root = assistant.ROOT
+    router.folders["music"] = str(root)
+    song = root / "ABBA - SOS (Official Lyric Video) [aKXAN-bcwRo].mp3"
+    song.touch()
+    assert router.shortcut("play SOS").text == str(song)
+    assert router.voice_action("play SOS on YouTube").text == "https://www.youtube.com/watch?v=aKXAN-bcwRo"
+    assert router.shortcut("play SOS by ABBA").text == str(song)
+    assert router.shortcut("play ABBA") is None
+    (root / "Example - SOS.mp3").touch()
+    music.index.cache_clear()
+    assert router.shortcut("play SOS") is None
+    assert router.shortcut("play SOS by ABBA").text == str(song)
+    assert router.shortcut("play ../SOS") is None
+    for phrase in ["go on YouTube and play A & B", "search YouTube for A & B", "play A & B on YouTube"]:
+        result, route, _ = asyncio.run(router.route(phrase))
+        assert route == "Native"
+        assert result.text == "https://www.youtube.com/results?search_query=A+%26+B"
+    for phrase in ["pull up GPT", "pop open GPT", "fire up GPT", "take me to ChatGPT"]:
+        assert asyncio.run(router.route(phrase))[0].text == "ChatGPT"
+
+
+def test_youtube_followup(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            await s.start("search up this song", user=True)
+            assert "Which song" in (await until(ws, "live.transcript"))["text"]
+            await s.start("play the cure", user=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "https://www.youtube.com/results?search_query=the+cure"'
+            await ack(ws, c)
+            await s.job
+            assert not s.youtube_until
+
+    asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_parallel_song_never_touches_desktop(router, monkeypatch):
+    from unittest.mock import Mock
+    from freefall.server import session
+
+    song = assistant.ROOT / "Artist - The Cure.mp3"
+    song.touch()
+    router.songs["the cure"] = str(song)
+    player = assistant.ROOT / ".nix-profile/bin/mpv"
+    player.parent.mkdir(parents=True)
+    player.touch()
+    monkeypatch.setattr(session.Path, "home", lambda: assistant.ROOT)
+    popen = Mock()
+    popen.return_value.poll.return_value = None
+    monkeypatch.setattr(session.subprocess, "Popen", popen)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            gate = session.WireGate(s, None)
+            s.planning = SimpleNamespace(assistant_router=router, gate=gate)
+            assert not await s.parallel_song(router, "open Claude")
+            s.mode = "dry-run"
+            assert not await s.parallel_song(router, "play the cure")
+            s.mode = "drive"
+            assert not popen.called
+            assert await s.parallel_song(router, "play the cure")
+            args = popen.call_args.args[0]
+            assert args[0] == str(player) and args[-1] == str(song) and "--no-video" in args
+            s.stop_music()
+            popen.return_value.terminate.assert_called_once()
+            s.planning = None
+
+    asyncio.run(asyncio.wait_for(go(), 4))
+
+
+@pytest.mark.parametrize("address", [
+    "https://www.youtube.com/watch?v=B402rKl4bUg&list=RDB402rKl4bUg&start_radio=1",
+    "https://youtube.com/watch?list=abc&v=B402rKl4bUg&t=30",
+    "https://youtu.be/B402rKl4bUg?si=xx",
+])
+def test_download_single_video(address):
+    from freefall.assistant import download
+    args = download.arguments("yt-dlp", download.video_id(address))
+    assert args[-1] == "https://www.youtube.com/watch?v=B402rKl4bUg"
+    assert "--no-playlist" in args and args[args.index("-t") + 1] == "mp3"
+
+
+@pytest.mark.parametrize("address", [
+    "https://www.youtube.com/playlist?list=123",
+    "https://youtube.com/watch?v=B402rKl4bUg&v=aaaaaaaaaaa",
+    "https://youtube.com.evil.test/watch?v=B402rKl4bUg",
+    "https://youtube.com/watch?v=bad;id",
+    "https://youtu.be/../../etc/passwd",
+])
+def test_invalid_video(address):
+    from freefall.assistant import download
+    assert download.video_id(address) is None
+
+
+def test_download_from_firefox(router, monkeypatch):
+    from freefall.assistant import download
+    from pathlib import Path
+
+    root = assistant.ROOT
+    monkeypatch.setattr(download, "ROOT", root)
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    router.folders["music"] = str(root)
+    binary = root / ".local/bin/yt-dlp"
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o700)
+    monkeypatch.setattr(Path, "home", lambda: root)
+    filename = "Track [B402rKl4bUg].mp3"
+
+    async def launch(*args, **opts):
+        assert args[0] == str(binary)
+        assert args[-1] == "https://www.youtube.com/watch?v=B402rKl4bUg"
+        (Path(opts["cwd"]) / filename).write_bytes(b"music")
+        return SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0))
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.youtube")
+            monkeypatch.setattr(download.asyncio, "create_subprocess_exec", AsyncMock(side_effect=launch))
+            await s.start("Yo Chat, download this song.", user=True)
+            event = await until(ws, "assistant.video.request")
+            await send(ws, "assistant.video.reply", id=event["id"], video="B402rKl4bUg")
+            await s.download_job
+            assert (root / filename).read_bytes() == b"music"
+            await s.start("download https://youtu.be/B402rKl4bUg", user=True)
+            await s.download_job
+            assert download.asyncio.create_subprocess_exec.await_count == 1
+            s.mode = "dry-run"
+            assert not download.allowed(s)
+
+    asyncio.run(asyncio.wait_for(go(), 5))

@@ -176,6 +176,8 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        if getattr(self, "close_claude", False):
+            what = "Close Claude window"
         approved = await s.request(
             key,
             "confirm.request",
@@ -286,6 +288,10 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if getattr(self, "close_claude", False) and cmd.verb == "press":
+            if cmd.args["keys"] != ["cmd", "w"]:
+                return ExecResult(cmd, error="claude_window_unavailable")
+            item["close_claude"] = True
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb == "copy":
@@ -627,7 +633,7 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, *, stop_on_error=False):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -642,6 +648,8 @@ class SessionBrain(Brain):
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra
+                    if stop_on_error and (last.get("error") or last["verdict"] == "deny"):
+                        break
                     if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                         break
             finally:

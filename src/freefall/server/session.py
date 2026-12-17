@@ -1,11 +1,13 @@
 """One app, one task store and at most one acting turn at a time."""
 
 import asyncio
+from pathlib import Path
 import json
 import math
 import os
 import re
 import struct
+import subprocess
 import sys
 import time
 import unicodedata
@@ -18,7 +20,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import control, shadow100, wake
+from ..assistant import control, download, shadow100, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -31,7 +33,7 @@ from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
-from ..commands import MAX_TYPE_CHARS, quote
+from ..commands import MAX_TYPE_CHARS, Command, parse_line, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
@@ -340,6 +342,9 @@ class Session:
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.download_job = None
+        self.music_process = None
+        self.youtube_until = 0.0
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
@@ -739,6 +744,10 @@ class Session:
                 elif self.handsfree.token == d.get("token"):
                     await self.handsfree.disable()
                     await self.choices.stop()
+            case "assistant.video.reply":
+                token = d.get("id")
+                if self.owner and isinstance(token, str) and token.startswith("video-"):
+                    self.resolve(token, d.get("video"))
             case "assistant.choice":
                 await self.choices.choose(d)
             case "media.frame.meta":
@@ -1074,6 +1083,53 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
 
+    def stop_music(self):
+        process, self.music_process = self.music_process, None
+        if process and process.poll() is None:
+            with suppress(ProcessLookupError):
+                process.terminate()
+
+    async def parallel_song(self, router, text):
+        # No second desktop task, shared input queue or screen change. Only the
+        # local owner can play a resolved song while their Spark planner runs.
+        brain = self.planning
+        if (not brain or getattr(brain, "assistant_router", None) is not router
+                or self.mode not in ("drive", "background") or self.target_app or self.local
+                or self.guard_tripped() or self.frames_held or self.status == "Waiting for you"
+                or not re.match(r"play\s", text, re.I) or not text.isprintable()):
+            return False
+        action = router.shortcut(text)
+        if not action or action.kind != "song":
+            return False
+        file = Path(action.text)
+        player = Path.home() / ".nix-profile/bin/mpv"
+        if not player.is_file() or not file.is_file() or file.is_symlink():
+            return False
+        command = parse_line("open " + quote(str(file)))
+        if not isinstance(command, Command):
+            return False
+        try:
+            async with asyncio.timeout(0.3):
+                decision = await brain.gate.assess(command)
+        except TimeoutError:
+            return False
+        if (self.planning is not brain or self.stopping or self.guard_tripped() or self.frames_held
+                or self.status == "Waiting for you" or self.mode not in ("drive", "background")
+                or self.target_app or brain.gate.ordered_verdict(command, decision).action != "allow"):
+            return False
+        self.stop_music()
+        try:
+            self.music_process = subprocess.Popen(
+                [str(player), "--no-config", "--no-terminal", "--no-video", "--audio-display=no",
+                 "--load-scripts=no", "--no-ytdl", "--", str(file)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return False
+        router.record("Native", parallel_audio=True)
+        await self.assistant_notice("Started mpv · " + router.target(action)[:40])
+        return True
+
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1085,8 +1141,32 @@ class Session:
                 await self.stop()
                 return
             if self.owner:
+                pending = self.youtube_until > time.monotonic()
+                self.youtube_until = 0.0
+                if match := download.REQUEST.fullmatch(text):
+                    if self.download_job and not self.download_job.done():
+                        await self.assistant_notice("A download is already running")
+                    elif (mode and mode != self.mode) or not download.allowed(self):
+                        await self.assistant_notice("Download needs Drive or Background with screen sharing")
+                    else:
+                        self.download_job = asyncio.create_task(download.run(self, router, match["url"]))
+                    return
+                if re.fullmatch(r"stop (?:the )?music[.!?]*", text, re.I) and self.music_process:
+                    self.stop_music()
+                    await self.assistant_notice("Stopped mpv")
+                    return
+                if re.fullmatch(r"(?:(?:go (?:on|to)|open) you ?tube,? (?:and )?play|search up (?:this |the )?song|search you ?tube)[.!?]*", text, re.I):
+                    self.youtube_until = time.monotonic() + 15
+                    await self.assistant_notice("Which song on YouTube? Say “play” and the title.")
+                    return
+                if pending and re.fullmatch(r".{1,100}", text) and (
+                    re.match(r"play\s+", text, re.I) or not wake.COMMAND.match(text)
+                ):
+                    text = "play on YouTube " + re.sub(r"^play\s+", "", text, flags=re.I)
                 await self.choices.clear()
                 if self.turn_busy() and self.job and not self.job.done() and not self.stopping:
+                    if (mode is None or mode == self.mode) and await self.parallel_song(router, text):
+                        return
                     if self.choices.queued:
                         await self.assistant_notice("Already queued · Chat, stop cancels both")
                         return
@@ -1145,9 +1225,19 @@ class Session:
                 intent = instant.match(text, **context)
             if intent is not None:
                 if route:
+                    if intent.kind == "close_claude" and ("assistant.closeClaude" not in self.capabilities or self.local or self.target_app):
+                        await self.assistant_notice("Close Claude needs the updated Mac app in full-screen sharing mode.")
+                        return
+                    for step in intent.steps or (intent,):
+                        if step.kind == "song":
+                            song = Path(step.text)
+                            if song.is_symlink() or not song.is_file():
+                                await self.assistant_notice("Song unavailable · check your music folder")
+                                return
                     target = router.target(intent)
+                    verb = {"close_claude": "Closing", "song": "Playing", "youtube": "Opening"}.get(intent.kind, "Opening")
                     detail = (
-                        f"Opening {target}…"
+                        f"{verb} {target}…"
                         if target and (mode or self.mode) in ("drive", "background")
                         else f"{route} · {intent.kind}"
                     )
@@ -1359,6 +1449,7 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "claude_window_unavailable": "no accessible Claude window to close",
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",
@@ -1412,7 +1503,13 @@ class Session:
                     lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 if route:
                     b.assistant_router = assistant.current(self.cfg, self.platform)
-                await b.raw(lines)
+                if intent.kind == "close_claude":
+                    b.executor.close_claude = True
+                    b.gate.close_claude = True
+                if intent.steps:
+                    await b.raw(lines, stop_on_error=True)
+                else:
+                    await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
@@ -1469,7 +1566,7 @@ class Session:
                     )
                 if status == "done" and self.mode in ("drive", "background") and (target := router.target(intent)):
                     await self.assistant_notice(
-                        f"Opened {target}" + (" in the background" if self.mode == "background" else "")
+                        ({"close_claude": "Closed ", "song": "Opened song · ", "sequence": "Done · "}.get(intent.kind, "Opened ") + target) + (" in the background" if self.mode == "background" else "")
                     )
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
@@ -1691,7 +1788,11 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self.youtube_until = 0.0
+        self.stop_music()
         try:
+            if self.download_job and not self.download_job.done():
+                self.download_job.cancel()
             # Closing a dead socket must never interrupt cancellation.
             with suppress(Exception):
                 await self.handsfree.disable()
@@ -1713,6 +1814,8 @@ class Session:
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
+            if self.download_job:
+                cancelled.append(self.download_job)
             waits = [asyncio.gather(*cancelled, return_exceptions=True)]
             if tools:
                 # A cancelled Live tool lets go of the turn first, then sends

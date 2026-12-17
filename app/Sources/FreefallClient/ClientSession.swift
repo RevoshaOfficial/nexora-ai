@@ -257,6 +257,8 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        c.append("assistant.closeClaude")
+        c.append("assistant.youtube")
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -812,6 +814,28 @@ public final class ClientSession {
         connection.send(Envelope(type: EventType.clientState, session: sessionID, ts: clock.now(), data: data))
     }
 
+    // Read only the front Firefox window. No clipboard, simulated keys or tab history.
+    static func youtubeID(_ address: String) -> String? {
+        guard let url = URLComponents(string: address), url.scheme == "https",
+              ["www.youtube.com", "youtube.com", "m.youtube.com", "music.youtube.com"].contains(url.host ?? ""),
+              url.user == nil, url.password == nil, url.port == nil, url.path == "/watch",
+              let ids = url.queryItems?.filter({ $0.name == "v" }), ids.count == 1,
+              let id = ids.first?.value, id.utf8.count == 11,
+              id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else { return nil }
+        return id
+    }
+
+    static func currentVideo() -> String {
+        guard let app = Apps.frontmost, app.bundleIdentifier == "org.mozilla.firefox",
+              let window = AXNode.application(pid: app.processIdentifier).node(kAXFocusedWindowAttribute) else { return "" }
+        var address = window.string(kAXDocumentAttribute)
+        if address == nil, let web = window.first(maxNodes: 300, where: { $0.role == "AXWebArea" }) {
+            address = (web.attr(kAXURLAttribute) as? URL)?.absoluteString ?? web.string(kAXURLAttribute)
+        }
+        guard Apps.frontmost?.processIdentifier == app.processIdentifier else { return "" }
+        return address.flatMap(youtubeID) ?? ""
+    }
+
     // MARK: - Incoming
 
     func handle(_ env: Envelope) {
@@ -819,6 +843,15 @@ public final class ClientSession {
         // command, AX query or confirmation from it runs.
         guard mayTalk || env.type == EventType.sessionCreated else { return }
         switch env.type {
+        case "assistant.video.request":
+            guard !config.isPrivate, config.targetApp == nil,
+                  let token = (try? env.payload([String: String].self))?["id"] else { return }
+            axWork.async { [weak self] in
+                let video = Self.currentVideo()
+                DispatchQueue.main.async {
+                    self?.send("assistant.video.reply", ["id": token, "video": video])
+                }
+            }
         case "assistant.services", "assistant.offer", "assistant.state":
             if let data = try? env.payload([String: String].self) { events.assistant(env.type, data) }
         case EventType.sessionCreated:
@@ -1197,7 +1230,9 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.execute(command, mapping: mapping)
+            let out = cmd.close_claude == true
+                ? backend.closeClaude(command)
+                : backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
