@@ -1337,6 +1337,8 @@ final class AppState: ObservableObject {
             overlay.model.showError("Microphone unavailable")
             return
         }
+        // Starting Live is a newer voice choice than a download still in progress.
+        pendingSpeechChoice = nil
         live = true
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }

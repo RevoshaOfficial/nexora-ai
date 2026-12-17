@@ -47,7 +47,8 @@ final class SpeechModels: ObservableObject {
         } end: { [weak self] _ in
             if self?.flow.ended() == id { done() }
         }
-        return true
+        // A missing helper ends the attempt synchronously, before a download starts.
+        return flow.working == id
     }
 
     func remove(_ id: String) {
