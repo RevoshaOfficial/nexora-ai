@@ -15,6 +15,7 @@ use freefall_client_core::protocol::{DEFAULT_BRAIN_URL, Mode};
 use freefall_client_core::runner::{
     self, Args, FAKE_TARGET, RunEvent, RunHooks, SessionHooks, SessionInput, SessionOptions,
 };
+use freefall_client_core::session::ConfirmHook;
 
 use crate::app::brain::{self, KeyInfo, PythonSource, UpdateCheck};
 use crate::app::bridge::{self, HostMsg, State, UiMsg, Update};
@@ -23,11 +24,10 @@ use crate::app::steps::Steps;
 use crate::gui::owner::{self, Owner};
 use crate::gui::proc;
 
-/// How long a confirmation waits for the user; then it is a no.
-const CONFIRM_WAIT: Duration = Duration::from_secs(60);
-
-/// Confirmations waiting for the user, by id: the answer goes to the session.
-type Confirms = Arc<Mutex<HashMap<String, Sender<bool>>>>;
+/// Confirmations shown to the user, by id, with their answer once given. The
+/// session polls it (the connection keeps being read meanwhile); no answer
+/// by the brain's countdown (60 s), or the session ending, is a no.
+type Confirms = Arc<Mutex<HashMap<String, Option<bool>>>>;
 
 /// What a worker reports to the UI thread.
 pub enum Event {
@@ -387,9 +387,10 @@ impl Host {
     }
 
     fn answer(&mut self, id: &str, allow: bool) {
-        let waiting = self.confirms.lock().ok().and_then(|mut c| c.remove(id));
-        if let Some(tx) = waiting {
-            let _ = tx.send(allow);
+        if let Ok(mut c) = self.confirms.lock()
+            && let Some(slot) = c.get_mut(id)
+        {
+            *slot = Some(allow);
         }
     }
 
@@ -827,23 +828,30 @@ fn run_task(id: u64, args: Args, stop: Arc<AtomicBool>, owner: Option<Arc<Owner>
     wake.send(Event::TaskDone(id));
 }
 
-/// Ask the user on the floating drop; no answer within [`CONFIRM_WAIT`], or
-/// the session ending, is a no.
-fn ask(wake: &Wake, confirms: &Confirms, id: &str, summary: &str) -> bool {
-    let (tx, rx) = mpsc::channel();
-    if let Ok(mut c) = confirms.lock() {
-        c.insert(id.to_string(), tx);
+/// Ask the user on the floating drop without blocking the session: the
+/// question is shown, its answer polled, and it is closed once settled.
+fn confirm_hook(wake: &Wake, confirms: &Confirms) -> ConfirmHook {
+    let (ask_wake, asked) = (wake.clone(), confirms.clone());
+    let answers = confirms.clone();
+    let (shut_wake, shut) = (wake.clone(), confirms.clone());
+    ConfirmHook {
+        ask: Box::new(move |id: &str, summary: &str| {
+            if let Ok(mut c) = asked.lock() {
+                c.insert(id.to_string(), None);
+            }
+            ask_wake.send(Event::Confirm {
+                id: id.into(),
+                summary: summary.into(),
+            });
+        }),
+        answer: Box::new(move |id: &str| answers.lock().ok().and_then(|c| c.get(id).copied().flatten())),
+        closed: Box::new(move |id: &str| {
+            if let Ok(mut c) = shut.lock() {
+                c.remove(id);
+            }
+            shut_wake.send(Event::ConfirmClosed(id.into()));
+        }),
     }
-    wake.send(Event::Confirm {
-        id: id.into(),
-        summary: summary.into(),
-    });
-    let allowed = rx.recv_timeout(CONFIRM_WAIT).unwrap_or(false);
-    if let Ok(mut c) = confirms.lock() {
-        c.remove(id);
-    }
-    wake.send(Event::ConfirmClosed(id.into()));
-    allowed
 }
 
 fn status(status: &str) -> HostMsg {
@@ -897,7 +905,6 @@ fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms:
                 check.brain_answered(&asked_nonce, answer)
             })),
         };
-        let ask_wake = wake.clone();
         let hooks = SessionHooks {
             user_events: Box::new(move || monitor.drain()),
             inbox: Box::new(move || match inbox.try_recv() {
@@ -905,7 +912,7 @@ fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms:
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some(SessionInput::End),
             }),
-            confirm: Box::new(move |cid: &str, summary: &str| ask(&ask_wake, &confirms, cid, summary)),
+            confirm: confirm_hook(&wake, &confirms),
             launcher: Box::new(crate::gui::launch::open),
         };
         let mut submitted: Option<Instant> = None;

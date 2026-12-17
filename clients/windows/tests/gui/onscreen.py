@@ -349,9 +349,19 @@ def session(app: App) -> None:
         time.sleep(0.8)
     app.inject({"type": "sessionText", "text": 'type "hello from freefall"', "_from": "overlay"})
     app.wait_overlay(sess("thinking"), "type: thinking", 20)
+    # Typing where the focused element is unknown asks first (the safety
+    # gate); the question shows on the drop, and the user allows it there.
+    asked = app.wait_overlay(lambda m: m.get("type") == "confirmRequest", "type: the drop asks first", 30)
+    check(asked is not None and "hello" in str(asked.get("summary")), f"the drop asks before typing ({asked})")
+    time.sleep(1.0)
+    app.overlay_shot("11-drop-asks")
+    if asked:
+        app.inject({"type": "confirm", "id": asked["id"], "allow": True, "_from": "overlay"})
+    closed = app.wait_overlay(lambda m: m.get("type") == "confirmClosed", "type: the question closes", 15)
+    check(closed is not None, "allowing closes the question")
     app.wait_overlay(sess("listening"), "type: done", 60)
     time.sleep(1.0)
-    app.full_shot("11-notepad-typed")
+    app.full_shot("12-notepad-typed")
     if notepad:
         user32.SetForegroundWindow(notepad)
         time.sleep(0.5)
@@ -370,12 +380,15 @@ def session(app: App) -> None:
         user32.SetCursorPos((r.left + r.right) // 2, (r.top + r.bottom) // 2)
         time.sleep(0.5)
     app.inject({"type": "sessionText", "text": "type " + "slowly typed words " * 12, "_from": "overlay"})
+    asked = app.wait_overlay(lambda m: m.get("type") == "confirmRequest", "long line: the drop asks first", 30)
+    if asked:
+        app.inject({"type": "confirm", "id": asked["id"], "allow": True, "_from": "overlay"})
     app.wait_overlay(sess("working"), "long line: working", 30)
     time.sleep(0.6)
     nudge_mouse()
     paused = app.wait_overlay(sess("paused"), "the mouse takes over", 20)
     check(paused is not None, "moving the mouse while it types pauses it")
-    app.overlay_shot("12-drop-paused")
+    app.overlay_shot("13-drop-paused")
 
     # Esc twice ends the session; the drop goes.
     keys(VK_ESCAPE)

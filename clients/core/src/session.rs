@@ -55,9 +55,16 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-/// Asks the user about a risky action: (confirm_id, summary) -> allowed.
-/// It blocks until the user answers; no answer in time must return false.
-pub type ConfirmHook = Box<dyn FnMut(&str, &str) -> bool>;
+/// Asks the user about a risky action without blocking the connection (the
+/// brain's pings must still be answered while the user thinks): `ask` shows
+/// the question, `answer` is polled until it gives the user's choice, and
+/// `closed` says the question is settled (answered, timed out, or stopped).
+/// No answer by the brain's countdown is a no.
+pub struct ConfirmHook {
+    pub ask: Box<dyn FnMut(&str, &str)>,
+    pub answer: Box<dyn FnMut(&str) -> Option<bool>>,
+    pub closed: Box<dyn FnMut(&str)>,
+}
 
 /// Opens an app, folder or link by the name in an `open "..."` line and says
 /// how (`via`). It resolves the name itself and never runs a command line.
@@ -92,6 +99,8 @@ pub struct Client<T: Transport> {
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
     confirm_hook: Option<ConfirmHook>,
+    /// Questions shown to the user and not yet settled: (id, deadline).
+    confirms: Vec<(String, Instant)>,
     launcher: Option<Launcher>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
@@ -123,6 +132,7 @@ impl<T: Transport> Client<T> {
             stopped: false,
             monitor: None,
             confirm_hook: None,
+            confirms: Vec::new(),
             launcher: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -309,6 +319,7 @@ impl<T: Transport> Client<T> {
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
+        self.settle_confirms()?;
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
@@ -342,20 +353,21 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::ConfirmRequest(r) => {
                 // Stopped: always no. Otherwise the user decides when the app
-                // asks them (the hook), else the fixed policy.
-                let approved = !self.stopped
-                    && match self.confirm_hook.as_mut() {
-                        Some(ask) => ask(&r.confirm_id, &r.summary),
-                        None => self.cfg.confirm == ConfirmPolicy::Approve,
-                    };
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
+                // asks them (the hook, answered on a later pump), else the
+                // fixed policy.
+                if !self.stopped
+                    && let Some(hook) = self.confirm_hook.as_mut()
+                {
+                    (hook.ask)(&r.confirm_id, &r.summary);
+                    let wait = Duration::from_secs_f64(
+                        if r.countdown_s.is_finite() { r.countdown_s } else { 0.0 }.clamp(1.0, 120.0),
+                    );
+                    self.confirms.push((r.confirm_id.clone(), Instant::now() + wait));
+                    self.log.push(format!("confirm asked: {}", r.summary));
+                } else {
+                    let approved = !self.stopped && self.cfg.confirm == ConfirmPolicy::Approve;
+                    self.reply_confirm(&r.confirm_id, approved)?;
+                }
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
@@ -522,8 +534,47 @@ impl<T: Transport> Client<T> {
     }
 
     /// Ask the user about confirm.request instead of the fixed policy.
-    pub fn set_confirm_hook(&mut self, ask: ConfirmHook) {
-        self.confirm_hook = Some(ask);
+    pub fn set_confirm_hook(&mut self, hook: ConfirmHook) {
+        self.confirm_hook = Some(hook);
+    }
+
+    fn reply_confirm(&mut self, id: &str, approved: bool) -> Result<(), String> {
+        self.log.push(format!("confirm {id}: {approved:?}"));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: id.to_string(),
+                approved,
+            },
+        )
+    }
+
+    /// Reply to each question the user answered, and "no" to those past
+    /// their countdown or asked before a stop.
+    fn settle_confirms(&mut self) -> Result<(), String> {
+        let mut i = 0;
+        while i < self.confirms.len() {
+            let (id, deadline) = self.confirms[i].clone();
+            let answer = if self.stopped {
+                Some(false)
+            } else {
+                self.confirm_hook
+                    .as_mut()
+                    .and_then(|h| (h.answer)(&id))
+                    .or_else(|| (Instant::now() >= deadline).then_some(false))
+            };
+            match answer {
+                Some(approved) => {
+                    self.confirms.remove(i);
+                    if let Some(h) = self.confirm_hook.as_mut() {
+                        (h.closed)(&id);
+                    }
+                    self.reply_confirm(&id, approved)?;
+                }
+                None => i += 1,
+            }
+        }
+        Ok(())
     }
 
     /// Let `open "..."` act (Drive, or the bound app in Background).

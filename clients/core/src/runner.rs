@@ -642,10 +642,20 @@ mod tests {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let opened = Rc::new(RefCell::new(Vec::new()));
         let (a, o) = (asked.clone(), opened.clone());
-        c.set_confirm_hook(Box::new(move |id, summary| {
-            a.borrow_mut().push(format!("{id}: {summary}"));
-            false
-        }));
+        let closed = Rc::new(RefCell::new(Vec::new()));
+        let shut = closed.clone();
+        let polls = Rc::new(RefCell::new(0));
+        let p = polls.clone();
+        c.set_confirm_hook(ConfirmHook {
+            ask: Box::new(move |id, summary| a.borrow_mut().push(format!("{id}: {summary}"))),
+            // The user thinks for a few polls (the connection is still read),
+            // then says no.
+            answer: Box::new(move |_| {
+                *p.borrow_mut() += 1;
+                (*p.borrow() >= 3).then_some(false)
+            }),
+            closed: Box::new(move |id| shut.borrow_mut().push(id.to_string())),
+        });
         c.set_launcher(Box::new(move |name| {
             o.borrow_mut().push(name.to_string());
             Ok("test-launcher".into())
@@ -687,6 +697,8 @@ mod tests {
         });
         assert_eq!(session_loop(&mut c, inbox, &mut |e| got.push(e)), Ok(()));
         assert_eq!(*asked.borrow(), ["k1: Send the mail"]);
+        assert_eq!(*closed.borrow(), ["k1"]);
+        assert!(*polls.borrow() >= 3);
         assert_eq!(*opened.borrow(), ["Notepad"]);
         assert!(got.contains(&RunEvent::Submitted));
         assert!(got.contains(&RunEvent::Result {
