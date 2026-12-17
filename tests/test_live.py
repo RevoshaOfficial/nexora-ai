@@ -71,6 +71,23 @@ def test_match_ax_numeric_ordinals_follow_reading_order(number, word):
     assert match_ax(f"{number}th result", FIXTURE) is None
 
 
+@pytest.mark.parametrize("marker", ["named", "called", "labeled"])
+def test_live_numeric_ordinal_in_a_button_name_is_not_a_position(marker):
+    rows = [dict(role="AXButton", label=f"{n}th Avenue", x=40, y=20 * n, w=80, h=16) for n in range(7, 16)]
+    target = f'button {marker} "7th Avenue"'
+    resolver = Resolver(AsyncMock(return_value=rows[::-1]), None, lambda: None)
+    found = asyncio.run(resolver.find(target, wait_s=0))
+    assert found and (found.x, found.y) == (80, 148)
+    distractor = dict(rows[1], id="7th Avenue")
+    assert match_ax(target, [distractor, *rows[2:]]) is None
+
+
+def test_position_can_precede_a_name_containing_an_ordinal():
+    rows = [dict(role="AXButton", title="8th Street", x=10, y=20 * i, w=80, h=16) for i in range(8)]
+    other = dict(rows[0], title="9th Street", y=-20)
+    assert match_ax("the 7th button named 8th Street", [other, *reversed(rows)])[0] is rows[6]
+
+
 def test_voiced_and_resample():
     assert voiced(tone(0.04)) and not voiced(silence(0.04))
     out = resample_pcm16(tone(0.1), 24000, 16000)
