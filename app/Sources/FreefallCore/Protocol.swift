@@ -544,6 +544,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// element's centre when AX focus fails.
     public var ax_only: Bool?
     public var close_claude: Bool?
+    public var window_action: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil) {
         self.cmd_id = cmdID
@@ -581,6 +582,7 @@ public struct SafetyEvent: Codable, Equatable, Sendable {
 }
 
 public struct ConfirmRequest: Codable, Equatable, Sendable {
+    public var window_action: String?
     public var confirm_id: String
     public var cmd_id: String?
     public var summary: String

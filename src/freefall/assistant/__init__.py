@@ -68,8 +68,14 @@ class Router:
             return next((key.title() for key, path in self.songs.items() if path == intent.text), Path(intent.text).stem)
         if intent.kind == "youtube":
             return "YouTube video" if "/watch?" in intent.text else "YouTube search"
+        if intent.kind == "press" and intent.keys in (("volumedown",), ("volumeup",)):
+            return "volume " + intent.keys[0][6:]
         if intent.kind == "sequence":
             return " + ".join(self.target(step) for step in intent.steps)
+        if intent.kind == "close_window":
+            return {"kitty": "Kitty window", "front": "current window"}[intent.text]
+        if intent.kind == "pause_media":
+            return "media"
         if intent.kind == "close_claude":
             return "Claude window"
         if intent.kind != "open":
@@ -94,6 +100,13 @@ class Router:
         if not text.isprintable() or not text.strip() or re.match(r"type\s", text, re.I):
             return text
         request = self.phrases.get(norm(text), text)
+        # Whisper sometimes spells out the dash or joins the verb to the site.
+        if "blackboard" in self.websites and re.fullmatch(
+            r"(?:please )?open(?:\s+dash\s+|\s*[-–—]\s*|\s+)(?:the )?black[\s-]*board[.!?]*", request, re.I
+        ):
+            return "open blackboard"
+        if m := re.fullmatch(r"(?:please )?(?:turn (?:the )?volume (up|down)|turn (up|down) (?:the )?volume|volume (up|down))[.!?]*", request, re.I):
+            return "press volume" + next(g for g in m.groups() if g).lower()
         if m := re.fullmatch(
             r"(?:(?:can|could|would) you |please )?(?:please )?(?:open(?: up)?|launch|switch to|pull up|bring up|go to|go on|take me to|fire up|start up|show me|pop open) (?:the |my )?([\w '-]+?)(?:,? please)?[.!?]?",
             request,
@@ -214,6 +227,18 @@ class Router:
         return None
 
     def voice_action(self, request):
+        if m := re.fullmatch(r"pause(?: the (?:music|video))?(?:,\s*(?:and )?|\s+and )(.+)", request, re.I):
+            volume = self.expand(m[1])
+            if volume in ("press volumedown", "press volumeup"):
+                return instant.Intent("sequence", steps=(
+                    instant.Intent("pause_media"), instant.Intent("press", keys=(volume.split()[1],))
+                ))
+        if re.fullmatch(r"(?:please )?close (?:the )?(?:terminal|kitty|kittie)(?: window)?[.!?]*", request, re.I):
+            return instant.Intent("close_window", text="kitty")
+        if re.fullmatch(r"(?:please )?close (?:this|the current|the front|current) (?:window|app|application)[.!?]*", request, re.I):
+            return instant.Intent("close_window", text="front")
+        if re.fullmatch(r"(?:please )?pause(?: (?:the )?(?:music|video|song|playback|it))?[.!?]*", request, re.I):
+            return instant.Intent("pause_media")
         if (m := re.fullmatch(
             r"(?:please )?(?:(?:go (?:on|to)|open|launch) you ?tube,? (?:and )?(?:play|search(?: for| up)?)"
             r"|search you ?tube(?: for)?|search up (?:this |the )?song|play on you ?tube)"
@@ -456,8 +481,8 @@ async def cli_route(router, text, brain, executor):
     if front and (pid := front.front_pid()):
         app = front.app_name(pid)
     intent, route, text = await router.route(text, app=app, platform="macos")
-    if intent and intent.kind in ("sequence", "close_claude"):
-        raise instant.InstantError("Use the Mac app for paired commands or closing Claude.")
+    if intent and intent.kind in ("sequence", "close_claude", "close_window", "pause_media"):
+        raise instant.InstantError("Use the Mac app for paired commands, media pause or closing windows.")
     if intent and intent.kind == "youtube":
         executor.direct_open = (intent.text, intent.text)
     if intent and intent.kind == "song":

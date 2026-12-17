@@ -143,6 +143,21 @@ class EarlyTranscriber:
         ):
             self._start(audio() if callable(audio) else bytes(audio))
 
+    def endpoint(self, silence_ms: int, snapshot: Callable[[], bytes]) -> asyncio.Task | None:
+        """Hands-free already classified these samples. Reuse that decision."""
+        if silence_ms == 0 and self._valid:
+            self._valid = False
+            self.stats.discarded += 1
+        if silence_ms >= self.pause_ms and not self._valid and (not self._task or self._task.done()):
+            self._start(snapshot())
+            return self._task
+        return None
+
+    def preview(self, task):
+        if task is self._task and self._valid and task.done() and not task.cancelled() and task.exception() is None:
+            return task.result()
+        return None
+
     def _start(self, pcm: bytes) -> None:
         try:
             loop = asyncio.get_running_loop()

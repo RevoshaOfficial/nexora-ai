@@ -8,6 +8,7 @@ import os
 import re
 import struct
 import subprocess
+import signal
 import sys
 import time
 import unicodedata
@@ -344,6 +345,7 @@ class Session:
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.download_job = None
         self.music_process = None
+        self.music_paused = False
         self.youtube_until = 0.0
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
@@ -665,10 +667,13 @@ class Session:
                     await self.label("Listening")
                     await self.assistant_notice("Say a command after Chat.")
                     return
+                # Ephemeral local caption. Never echo dictation or likely credentials.
+                caption = wake.caption_text(text)
+                await self.emit("assistant.caption", heard=caption)
                 if self.owner and router.settings.get("timings") and os.getenv("FREEFALL_ASSISTANT_SPARK") == "1":
                     with suppress(Exception):  # a failed observer cannot block a voice command
                         shadow100.observe(text, pcm, started, handsfree is not None)
-                if re.match(r"^(?:open|launch|switch to) [\w .'-]{1,48}$", clean, re.I):
+                if caption == text and re.match(r"^(?:open|launch|switch to) [\w .'-]{1,48}$", clean, re.I):
                     await self.assistant_notice(f"Heard “{text[:70]}”")
                 if not self.turn_busy():
                     await self.assistant_progress("Checking command…")
@@ -1088,6 +1093,9 @@ class Session:
         if process and process.poll() is None:
             with suppress(ProcessLookupError):
                 process.terminate()
+                if self.music_paused:
+                    process.send_signal(signal.SIGCONT)
+        self.music_paused = False
 
     async def parallel_song(self, router, text):
         # No second desktop task, shared input queue or screen change. Only the
@@ -1141,6 +1149,20 @@ class Session:
                 await self.stop()
                 return
             if self.owner:
+                if re.fullmatch(r"(?:thank you|thanks)(?: so much| a lot)?(?:,? (?:yo )?chat)?[.!?]*", text, re.I):
+                    self.youtube_until = 0.0
+                    # Never turn social feedback into approval of a pending action.
+                    router.record("Voice", feedback="thanks")
+                    await self.assistant_notice("You’re welcome")
+                    return
+                if (self.music_process and self.music_process.poll() is None
+                        and (mode or self.mode) in ("drive", "background") and not self.target_app
+                        and not self.guard_tripped() and not self.frames_held
+                        and (match := re.fullmatch(r"(pause|resume)(?: (?:the )?(?:music|song|playback|it))?[.!?]*", text, re.I))):
+                    self.music_paused = match[1].lower() == "pause"
+                    self.music_process.send_signal(signal.SIGSTOP if self.music_paused else signal.SIGCONT)
+                    await self.assistant_notice("Music paused" if self.music_paused else "Music resumed")
+                    return
                 pending = self.youtube_until > time.monotonic()
                 self.youtube_until = 0.0
                 if match := download.REQUEST.fullmatch(text):
@@ -1225,6 +1247,11 @@ class Session:
                 intent = instant.match(text, **context)
             if intent is not None:
                 if route:
+                    if any(step.kind in ("close_window", "pause_media") for step in intent.steps or (intent,)) and (
+                        "assistant.windowActions" not in self.capabilities or self.local or self.target_app
+                    ):
+                        await self.assistant_notice("Use the updated Mac app with screen sharing for this shortcut.")
+                        return
                     if intent.kind == "close_claude" and ("assistant.closeClaude" not in self.capabilities or self.local or self.target_app):
                         await self.assistant_notice("Close Claude needs the updated Mac app in full-screen sharing mode.")
                         return
@@ -1235,7 +1262,8 @@ class Session:
                                 await self.assistant_notice("Song unavailable · check your music folder")
                                 return
                     target = router.target(intent)
-                    verb = {"close_claude": "Closing", "song": "Playing", "youtube": "Opening"}.get(intent.kind, "Opening")
+                    verb = {"pause_media": "Pausing", "close_window": "Closing", "close_claude": "Closing",
+                            "press": "Adjusting", "song": "Playing", "sequence": "Running"}.get(intent.kind, "Opening")
                     detail = (
                         f"{verb} {target}…"
                         if target and (mode or self.mode) in ("drive", "background")
@@ -1449,6 +1477,9 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "volume_unavailable": "this audio output does not support volume changes",
+        "window_unavailable": "window changed or is unavailable",
+        "pause_unavailable": "bring the playing video or music app forward",
         "claude_window_unavailable": "no accessible Claude window to close",
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
@@ -1506,6 +1537,12 @@ class Session:
                 if intent.kind == "close_claude":
                     b.executor.close_claude = True
                     b.gate.close_claude = True
+                if any(step.kind in ("close_window", "pause_media") for step in intent.steps or (intent,)):
+                    action = intent.text if intent.kind == "close_window" else "pause"
+                    b.executor.window_action = action
+                    b.gate.window_action = action
+                if route and "assistant.windowActions" in self.capabilities and not self.target_app:
+                    b.executor.system_volume = True
                 if intent.steps:
                     await b.raw(lines, stop_on_error=True)
                 else:
@@ -1564,9 +1601,12 @@ class Session:
                         and b.timings
                         and b.timings[-1].dispatched_t,
                     )
-                if status == "done" and self.mode in ("drive", "background") and (target := router.target(intent)):
+                if status == "done" and self.mode in ("drive", "background") and intent.kind == "press":
+                    await self.assistant_notice({"volumedown": "Volume down", "volumeup": "Volume up"}.get(
+                        "+".join(intent.keys), "Shortcut sent"))
+                elif status == "done" and self.mode in ("drive", "background") and (target := router.target(intent)):
                     await self.assistant_notice(
-                        ({"close_claude": "Closed ", "song": "Opened song · ", "sequence": "Done · "}.get(intent.kind, "Opened ") + target) + (" in the background" if self.mode == "background" else "")
+                        ({"pause_media": "Paused ", "close_window": "Closed ", "close_claude": "Closed ", "song": "Opened song · ", "sequence": "Done · "}.get(intent.kind, "Opened ") + target) + (" in the background" if self.mode == "background" else "")
                     )
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())

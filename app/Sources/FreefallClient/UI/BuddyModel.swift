@@ -95,6 +95,19 @@ public final class BuddyModel: ObservableObject {
     @Published public var labelText: String = ""
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
+
+    public struct VoiceCaption {
+        public let stage: String
+        public let heard: String
+        public let status: String
+        let until: Double
+    }
+    @Published public private(set) var voiceCaption: VoiceCaption?
+
+    public func caption(_ status: String, heard: String? = nil, stage: String = "WORKING") {
+        voiceCaption = VoiceCaption(stage: stage, heard: String((heard ?? voiceCaption?.heard ?? "").prefix(100)),
+                                    status: String(status.prefix(100)), until: Self.now + 4)
+    }
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
@@ -155,7 +168,10 @@ public final class BuddyModel: ObservableObject {
     }
 
     /// A few plain words on the pill: 40 characters at most, never cut mid-word.
-    public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
+    public func showError(_ text: String) {
+        if voiceCaption != nil { caption(text, stage: "CHECK") }
+        set(state: .error, text: CompanionNotice.fit(text))
+    }
 
     public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
@@ -387,6 +403,7 @@ public final class BuddyModel: ObservableObject {
             p.shake = 0
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
+        if let c = voiceCaption, t >= c.until { voiceCaption = nil }
         if let b = bubble, b.expired(at: t) { bubble = nil }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }

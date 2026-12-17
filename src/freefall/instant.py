@@ -398,7 +398,9 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["type " + quote(intent.text)]
     if k == "sequence":
         return [line for step in intent.steps for line in plan(step, width, height, pointer)]
-    if k == "close_claude":
+    if k == "pause_media":
+        return ["press space"]
+    if k in ("close_claude", "close_window"):
         return ["press cmd+w"]
     if k in ("open", "song", "youtube"):
         if error := link_error(intent.text):

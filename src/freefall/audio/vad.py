@@ -64,7 +64,7 @@ class EnergyVAD:
     def _t(self) -> float:
         return self._total_samples / self.rate
 
-    def feed(self, pcm: bytes, *, emit_speech: bool = True) -> list[VADEvent]:
+    def feed(self, pcm: bytes, *, emit_speech: bool = True, speech: bool | None = None) -> list[VADEvent]:
         """Process every sample. Callers can skip the growing speech snapshot between partials."""
         # Count PCM16 samples so fractional milliseconds survive across chunks.
         if not pcm:
@@ -72,7 +72,7 @@ class EnergyVAD:
         samples = len(pcm) // 2
         self._total_samples += samples
         db = rms_dbfs(pcm)
-        voiced = db > max(self.min_db, self.noise_db + self.margin_db)
+        voiced = db > max(self.min_db, self.noise_db + self.margin_db) if speech is None else speech
         if not voiced and not self._active:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
         out: list[VADEvent] = []
@@ -91,7 +91,8 @@ class EnergyVAD:
         if voiced:
             self._peak_db = max(self._peak_db, db)
         self._silent_samples = 0 if voiced else self._silent_samples + samples
-        self._steady(db, voiced, samples)
+        if speech is None:
+            self._steady(db, voiced, samples)
         if emit_speech:
             out.append(VADEvent("speech", bytes(self._buf), self._t))
         escaped = self.noise_escape_ms > 0 and self._steady_samples * 1000 >= self.noise_escape_ms * self.rate
@@ -111,6 +112,10 @@ class EnergyVAD:
             self._buf = bytearray()
             self._pre = []
         return out
+
+    @property
+    def silence_ms(self):
+        return self._silent_samples * 1000 // self.rate if self._active else 0
 
     def utterance(self) -> bytes:
         """The open utterance so far (pre-roll included), or b"" between utterances."""

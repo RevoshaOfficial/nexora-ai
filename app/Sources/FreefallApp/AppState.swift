@@ -1071,6 +1071,7 @@ final class AppState: ObservableObject {
             if pillShowsMicState { overlay.model.set(state: .listening) }
         }
         wakeSeconds = min(assistantPrefs.seconds, max(0, Int(data["seconds"] ?? "") ?? 0))
+        if !wakeSpeaking && data["speaking"] == "yes" { overlay.model.caption("Listening…", heard: "", stage: "VOICE") }
         wakeSpeaking = data["speaking"] == "yes"
         if wakeState != next { wakeState = next }
     }
@@ -1247,6 +1248,7 @@ final class AppState: ObservableObject {
         do {
             try mic.start()
             listening = true
+            overlay.model.caption("Listening…", heard: "", stage: "VOICE")
             overlay.model.set(state: .listening)
         } catch {
             endAudioCapture()
