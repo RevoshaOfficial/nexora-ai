@@ -16,7 +16,7 @@ import asyncio
 
 import pytest
 from brain_host import as_brain_host
-from test_server import client, send
+from test_server import ack, client, send, until
 
 LINES = ["click 10 10", "press cmd+delete", "click 30 30"]
 
@@ -86,6 +86,64 @@ def test_an_interrupted_batch_names_the_lines_it_stopped(monkeypatch):
         "press cmd+delete (skipped: interrupted)",
         "click 30 30 (skipped: interrupted)",
     ]
+
+
+def test_a_soft_denial_is_not_named_as_a_refusal(monkeypatch):
+    """A soft denial does not stop a batch by itself, so when the run is
+    interrupted right after one, the lines after it were not skipped because a
+    line was refused. The wording has to match the stop rule the loop uses."""
+
+    async def build():
+        as_brain_host(monkeypatch, "macos")
+        async with client(platform="macos") as (ws, s):
+            await send(ws, "client.state", frontmost_app="Finder")
+            brain = s.brain()
+
+            async def dispatch(cmd, timing, frame):
+                if cmd.as_written == "click 10 10":
+                    timing.extra.update(verdict="allow")
+                    brain.confirmed.append("click 10 10 (ok)")
+                else:
+                    # What a refused drawing or a stroke-limit skip writes: a
+                    # deny that does not stop the batch on its own.
+                    timing.extra.update(verdict="deny", soft=True)
+                    brain.confirmed.append("press cmd+delete (not drawn: over a password field)")
+                    brain.interrupt("user input")
+                brain.timings.append(timing)
+
+            monkeypatch.setattr(brain, "_dispatch", dispatch)
+            return await brain.raw(LINES)
+
+    assert asyncio.run(build()) == [
+        "click 10 10 (ok)",
+        "press cmd+delete (not drawn: over a password field)",
+        "click 30 30 (skipped: interrupted)",
+    ]
+
+
+def test_a_client_that_refuses_a_line_stops_the_batch(monkeypatch):
+    """The stop the client causes, through the real act path and a real client
+    acknowledgement rather than a stubbed dispatch."""
+
+    async def run():
+        as_brain_host(monkeypatch, "macos")
+        async with client(platform="macos") as (ws, s):
+            await send(ws, "client.state", frontmost_app="Finder")
+            batch = asyncio.create_task(s.call("act", lines=["click 10 10", "click 20 20", "click 30 30"]))
+
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, first)
+
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[dict(cmd_id=second["cmd_id"], at=1, ok=False, error="no acknowledgement")])
+
+            assert await batch == [
+                "click 10 10 (ok)",
+                "click 20 20 (error: no acknowledgement)",
+                "click 30 30 (skipped: an earlier line failed)",
+            ]
+
+    asyncio.run(run())
 
 
 def test_a_batch_that_runs_to_the_end_keeps_one_result_per_line(monkeypatch):

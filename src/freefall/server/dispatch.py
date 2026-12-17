@@ -665,7 +665,7 @@ class SessionBrain(Brain):
                     # shorter list and cannot tell which of its lines ran.
                     why = (
                         "an earlier line was refused"
-                        if last.get("verdict") == "deny"
+                        if last.get("verdict") == "deny" and not last.get("soft")
                         else "an earlier line failed"
                         if last.get("error")
                         else "interrupted"
