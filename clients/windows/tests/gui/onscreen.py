@@ -371,24 +371,36 @@ def session(app: App) -> None:
         text = clipboard_text()
         check("hello from freefall" in text, f"Notepad holds the typed text ({text.strip()[:60]!r})")
 
-    # A long line, then the user moves the mouse: takeover pauses the session.
-    # The pointer rests on Notepad, so the move is not over our own windows.
+    # A task of several steps (the offline demo plans say, move, click, type,
+    # streamed slowly): once the agent has acted, the user moves the mouse
+    # between its steps and takes over; the session pauses, the task stops.
     if notepad:
         user32.SetForegroundWindow(notepad)
         r = wintypes.RECT()
         user32.GetWindowRect(notepad, ctypes.byref(r))
         user32.SetCursorPos((r.left + r.right) // 2, (r.top + r.bottom) // 2)
         time.sleep(0.5)
-    app.inject({"type": "sessionText", "text": "type " + "slowly typed words " * 12, "_from": "overlay"})
-    asked = app.wait_overlay(lambda m: m.get("type") == "confirmRequest", "long line: the drop asks first", 30)
-    if asked:
-        app.inject({"type": "confirm", "id": asked["id"], "allow": True, "_from": "overlay"})
-    app.wait_overlay(sess("working"), "long line: working", 30)
-    time.sleep(0.6)
+    app.inject({"type": "sessionText", "text": "show me what you can do", "_from": "overlay"})
+    working = app.wait_overlay(sess("working"), "the demo task acts", 60)
+    check(working is not None, "the demo task starts acting")
+    time.sleep(0.8)
     nudge_mouse()
     paused = app.wait_overlay(sess("paused"), "the mouse takes over", 20)
-    check(paused is not None, "moving the mouse while it types pauses it")
+    check(paused is not None, "moving the mouse between the agent's steps pauses it")
     app.overlay_shot("13-drop-paused")
+    time.sleep(3.0)
+    log = (app.home / "local" / "Freefall" / "logs" / "app.log").read_text("utf-8", "replace")
+    tail = log[log.rfind("TakenOver") :] if "TakenOver" in log else ""
+    check("TakenOver" in log and 'state: "stopped"' in tail, "the brain stopped the task after the takeover")
+    if notepad:
+        # The demo's last step types "hello from Freefall" (capital F): it must
+        # not have run.
+        user32.SetForegroundWindow(notepad)
+        time.sleep(0.5)
+        keys(VK_CONTROL, VK_A)
+        keys(VK_CONTROL, VK_C)
+        time.sleep(0.5)
+        check("hello from Freefall" not in clipboard_text(), "nothing was typed after the takeover")
 
     # Esc twice ends the session; the drop goes.
     keys(VK_ESCAPE)

@@ -899,3 +899,20 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+#[test]
+fn a_live_session_task_is_taken_over_between_batches() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    // No task runs: a click is the user's own business.
+    assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Ignore);
+    assert!(brain.idle());
+    // A live session's task runs with nothing queued: the click takes over,
+    // and the brain is told (it stops the task).
+    c.set_task_active(true);
+    assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Interrupt);
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("user-input"));
+    c.set_task_active(false);
+    assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Ignore);
+}

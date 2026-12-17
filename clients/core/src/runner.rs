@@ -395,9 +395,16 @@ fn session_loop<T: Transport>(
 ) -> Result<(), String> {
     let mut reported = c.results.len();
     let mut active = false;
+    // The agent acted for this request: from then on, until the task ends,
+    // the user's input takes over (not while the user is still letting go
+    // of the mouse after sending the request).
+    let mut acted = false;
     let mut last_frame = Instant::now();
     loop {
+        c.set_task_active(active && acted);
         if c.poll_user()? == Decision::Interrupt {
+            // The brain stops the task on the nack; the session stays open.
+            active = false;
             events(RunEvent::TakenOver);
         }
         if c.stopped() {
@@ -413,6 +420,7 @@ fn session_loop<T: Transport>(
                     c.send_text(&text)?;
                     events(RunEvent::Submitted);
                     active = true;
+                    acted = false;
                 }
                 SessionInput::StopTask => c.stop_task()?,
                 SessionInput::End => return Ok(()),
@@ -424,6 +432,7 @@ fn session_loop<T: Transport>(
         {
             events(run_event);
         }
+        acted |= c.results.len() > reported;
         for r in &c.results[reported..] {
             events(RunEvent::Result {
                 cmd_id: r.cmd_id.clone(),

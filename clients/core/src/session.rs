@@ -101,6 +101,9 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// A live session's task runs (set by the session loop): the user's input
+    /// takes over between batches too, not only while one is queued.
+    task_active: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -137,6 +140,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            task_active: false,
             monitor: None,
             confirm_hook: None,
             confirms: Vec::new(),
@@ -154,6 +158,13 @@ impl<T: Transport> Client<T> {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// A live session's task started (true) or ended (false). While it runs,
+    /// moving the mouse or typing stops it even between the brain's batches
+    /// (except while it waits for the user's answer to a confirmation).
+    pub fn set_task_active(&mut self, on: bool) {
+        self.task_active = on;
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -716,7 +727,10 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        // Waiting on a confirmation is not acting: the user's way to the
+        // drop's buttons must not stop the task it asks about.
+        let between_batches = self.task_active && self.confirms.is_empty();
+        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty() || between_batches);
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
