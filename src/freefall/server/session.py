@@ -21,7 +21,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import control, download, shadow100, wake
+from ..assistant import context as desktop, control, download, shadow100, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -345,6 +345,7 @@ class Session:
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.download_job = None
         self.downloads = {}
+        self.browser_history = desktop.History()
         self.music_process = None
         self.music_paused = False
         self.youtube_until = 0.0
@@ -867,6 +868,7 @@ class Session:
                 self.memory = text.strip()
                 if not self.memory:  # Memory turned off or cleared: forget the earlier tasks too
                     self._history.clear()
+                    self.browser_history.actions.clear()
             case "answer.insert":
                 await self.insert_answer(d.get("text"))
             case "draw.event":
@@ -1236,9 +1238,22 @@ class Session:
                         table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.075)
                     if table and (table.frame_seq != frame.seq or self.ring.newest() is not frame):
                         table = None
+                contextual = (self.owner and "assistant.browser" in self.capabilities
+                              and not self.target_app and not self.private_capture and not self.local)
+                if contextual:
+                    reported = self.state.get("frontmost_bundle")
+                    context["app"] = desktop.browser(reported) or (app if not reported or not desktop.browser(app) else None)
+                bundle = desktop.browser(context["app"]) if contextual else None
+                if (mode or self.mode) != self.mode or self.mode not in ("drive", "background"):
+                    self.browser_history.actions.clear()
+                recent = self.browser_history.last(time.monotonic(), bundle)
                 intent, route, text = await router.route(
-                    text, table=table, local_ready=not self.health or self.health.ready("local"), **context
+                    text, contextual=contextual, recent=recent,
+                    table=table, local_ready=not self.health or self.health.ready("local"), **context
                 )
+                if intent and intent.kind == "clarify":
+                    await self.assistant_notice(intent.text)
+                    return
                 if self.owner and (candidate := control.suggestion(router, intent)) is not None:
                     if candidate:
                         await self.choices.offer("Open", f"Open {candidate}?", candidate, router)
@@ -1267,7 +1282,7 @@ class Session:
                                 await self.assistant_notice("Song unavailable · check your music folder")
                                 return
                     target = router.target(intent)
-                    verb = {"pause_media": "Pausing", "close_window": "Closing", "close_claude": "Closing",
+                    verb = {"browser": "Running", "pause_media": "Pausing", "close_window": "Closing", "close_claude": "Closing",
                             "press": "Adjusting", "song": "Playing", "sequence": "Running"}.get(intent.kind, "Opening")
                     detail = (
                         f"{verb} {target}…"
@@ -1277,6 +1292,7 @@ class Session:
                     await self.assistant_progress(detail)
                     self.idle()
                 return self.start_instant(text, intent, mode, decider, user=user, table=table, route=route)
+        self.browser_history.actions.clear()
         if user and not routine and not provider and self.health and not await self.health.wait("spark", 1):
             await self.emit(
                 "error", code="spark", message=f"Spark {self.health.state['spark']} · Mac shortcuts available"
@@ -1482,6 +1498,7 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "browser_changed": "bring the intended browser to the front and try again",
         "volume_unavailable": "this audio output does not support volume changes",
         "window_unavailable": "window changed or is unavailable",
         "pause_unavailable": "bring the playing video or music app forward",
@@ -1539,6 +1556,9 @@ class Session:
                     lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 if route:
                     b.assistant_router = assistant.current(self.cfg, self.platform)
+                for step in intent.steps or (intent,):
+                    if step.kind == "browser":
+                        b.executor.browser_bundle = step.text
                 if intent.kind == "close_claude":
                     b.executor.close_claude = True
                     b.gate.close_claude = True
@@ -1596,6 +1616,8 @@ class Session:
                 router.record(route, outcome=status)
                 if b:
                     router.timings(route, b.timings)
+                if status == "done" and self.mode in ("drive", "background") and b and b.timings and b.timings[-1].dispatched_t:
+                    self.browser_history.remember((intent.steps or (intent,))[-1], time.monotonic())
                 if route == "Local":
                     router.acknowledge(
                         t.title,
@@ -1833,6 +1855,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self.browser_history.actions.clear()
         self.youtube_until = 0.0
         self.stop_music()
         try:

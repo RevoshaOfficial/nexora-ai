@@ -260,6 +260,7 @@ public final class ClientSession {
         c.append("assistant.closeClaude")
         c.append("assistant.windowActions")
         c.append("assistant.youtube")
+        c.append("assistant.browser")
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -1288,7 +1289,9 @@ public final class ClientSession {
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             let out: ExecOutcome
-            if let action = cmd.window_action {
+            if let bundle = cmd.browser_bundle {
+                out = backend.browserAction(bundle, command: command)
+            } else if let action = cmd.window_action {
                 out = backend.windowAction(action, command: command, approved: window, active: { self.generation == ticket })
             } else if cmd.close_claude == true {
                 out = backend.closeClaude(command)

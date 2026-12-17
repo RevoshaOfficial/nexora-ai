@@ -944,3 +944,72 @@ def test_video_and_audio_downloads_are_independent(router, monkeypatch):
             assert s.download_job.cancelled()
 
     asyncio.run(asyncio.wait_for(go(), 6))
+
+
+@pytest.mark.parametrize("prefix", ["", "Please ", "Could you ", "Can you please ", "Would you "])
+@pytest.mark.parametrize("suffix", ["", ".", ", please", "?"])
+@pytest.mark.parametrize("phrase,keys", [
+    ("open a new tab", "cmd+t"), ("open another tab", "cmd+t"),
+    ("restore the last closed tab", "cmd+shift+t"), ("switch to the next tab", "control+tab"),
+    ("previous tab", "control+shift+tab"), ("reload this page", "cmd+r"),
+    ("go back", "cmd+["), ("go forward", "cmd+]"), ("select the address bar", "cmd+l"),
+    ("find on this page", "cmd+f"), ("reset zoom", "cmd+0"),
+])
+def test_contextual_native(router, prefix, suffix, phrase, keys):
+    router.classify = AsyncMock(side_effect=AssertionError)
+    action, route, _ = asyncio.run(router.route(prefix + phrase + suffix, contextual=True, app="Firefox"))
+    assert route == "Native" and action.text == "org.mozilla.firefox"
+    assert instant.plan(action, 800, 600, None) == ["press " + keys]
+
+
+def test_browser_memory_and_fallback(router):
+    from freefall.assistant import context
+    history = context.History()
+    bundle = context.browser("Firefox")
+    tab = context.match("open a new tab", bundle)
+    history.remember(tab, 1)
+    assert context.match("another one", bundle, history.last(60, bundle)) == tab
+    assert context.match("another one", bundle, history.last(61, bundle)).kind == "clarify"
+    history.remember(tab, 64)
+    assert history.last(65, context.browser("Safari")) is None
+    assert context.match("go back", None).kind == "clarify"
+    assert context.match("open a new tab", None).steps[-1] == tab
+    assert context.match("search for rock & roll", bundle).text.endswith("rock+%26+roll")
+    assert context.match("go back twice", bundle).steps == (context.action("back", bundle),) * 2
+    for text in ("don't open a new tab", "type open a new tab", "open a new tab and research laptops"):
+        assert context.match(text, bundle) is None
+
+
+def test_browser_wire_and_followup(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    router.classify = AsyncMock(side_effect=AssertionError)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.browser")
+            s.state["frontmost_bundle"] = "org.mozilla.firefox"
+            for phrase in ("Chat, open a new tab", "another one"):
+                await s.start(phrase, user=True)
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == "press cmd+t" and cmd["browser_bundle"] == "org.mozilla.firefox"
+                await ack(ws, cmd)
+                await s.job
+            await s.stop()
+            assert not s.browser_history.actions
+    asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_browser_classifier_is_constrained_and_scoped(router, monkeypatch):
+    (assistant.ROOT / "runtime/router.pid").touch()
+    def answer(action):
+        return httpx.Response(200, request=httpx.Request("POST", "http://127.0.0.1/"),
+                              json={"choices": [{"message": {"content": json.dumps({"action": action})}}]})
+    post = AsyncMock(side_effect=[answer("next_tab"), answer("shell")])
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    text = "jump one tab to the right"
+    intent, route, _ = asyncio.run(router.route(text, contextual=True, app="Firefox"))
+    assert route == "Local" and intent.keys == ("control", "tab")
+    router.acknowledge(text, intent, True)
+    assert asyncio.run(router.route(text, contextual=True, app="Firefox"))[0] == intent
+    assert asyncio.run(router.route(text, contextual=True, app="Safari"))[1] == "Spark"
+    assert post.await_count == 2

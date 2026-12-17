@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import uuid
 from urllib.parse import quote_plus
-from . import music
+from . import context as desktop, music
 from contextvars import ContextVar
 from collections import OrderedDict
 import json
@@ -60,18 +60,22 @@ class Router:
     websites: dict
     songs: dict = field(default_factory=dict)
     match_music_files: bool = False
-    # Only successful mappings to registered apps. No audio, raw text, coordinates or planner results.
+    # Only successful mappings to registered apps or scoped browser keys. No audio, raw text, coordinates or planner results.
     cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
 
     def target(self, intent):
         if intent.kind == "song":
             return next((key.title() for key, path in self.songs.items() if path == intent.text), Path(intent.text).stem)
+        if intent.kind == "browser":
+            return next(name.replace("_", " ") for name, keys in desktop.KEYS.items() if keys == intent.keys)
+        if intent.kind == "search":
+            return "Firefox search"
         if intent.kind == "youtube":
             return "YouTube video" if "/watch?" in intent.text else "YouTube search"
         if intent.kind == "press" and intent.keys in (("volumedown",), ("volumeup",)):
             return "volume " + intent.keys[0][6:]
         if intent.kind == "sequence":
-            return " + ".join(self.target(step) for step in intent.steps)
+            return " + ".join(self.target(step) or step.kind for step in intent.steps)
         if intent.kind == "close_window":
             return {"kitty": "Kitty window", "front": "current window"}[intent.text]
         if intent.kind == "pause_media":
@@ -145,15 +149,19 @@ class Router:
                 response_ms=c["app_response"],
             )
 
+    @staticmethod
+    def cache_key(text, bundle=None):
+        return hashlib.sha256(((bundle or "") + "\0" + " ".join(text.casefold().split())).encode()).digest()
+
     def acknowledge(self, text, intent, success):
-        key = hashlib.sha256(" ".join(text.casefold().split()).encode()).digest()
+        key = self.cache_key(text, intent.text if intent.kind == "browser" else None)
         self.cache.pop(key, None)
-        if success and intent.kind == "open" and intent.text in self.names.values():
-            self.cache[key] = intent.text
+        if success and (intent.kind == "browser" or intent.kind == "open" and intent.text in self.names.values()):
+            self.cache[key] = intent
             if len(self.cache) > 128:
                 self.cache.popitem(last=False)
 
-    async def classify(self, text):
+    async def classify(self, text, bundle=None):
         # Only allow one explicitly named app. Never interpret UI content as a command.
         if not self.settings["classifier"] or not (ROOT / "runtime/router.pid").exists():
             return None
@@ -162,20 +170,29 @@ class Router:
         candidates = {
             app for name, app in self.names.items() if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.I)
         }
-        if len(candidates) != 1:
+        if re.search(r"\b(?:don['’]t|cancel|avoid|stop|password|secret|token|dictate|paste|close|quit)\b", text, re.I):
             return None
-        app = candidates.pop()
-        key = hashlib.sha256(" ".join(text.casefold().split()).encode()).digest()
-        if self.cache.get(key) == app:
+        if not candidates and bundle and re.search(r"\btabs?\b", text, re.I):
+            choices = {name: desktop.action(name, bundle) for name in desktop.KEYS if name.endswith("_tab")}
+            prompt = "Select the requested browser tab action from " + ", ".join(choices) + "."
+            key = self.cache_key(text, bundle)
+        elif len(candidates) == 1 and not re.search(r"\btabs?\b", text, re.I):
+            app = candidates.pop()
+            choices = {"open": instant.Intent("open", text=app)}
+            prompt = f"Is the user only asking to open or switch to {app}? Choose open."
+            key = self.cache_key(text)
+        else:
+            return None
+        if key in self.cache and self.cache[key] in choices.values():
             self.cache.move_to_end(key)
             self.record("Local", cache_hit=True)
-            return instant.Intent("open", text=app)
+            return self.cache[key]
         payload = {
             "model": "local",
             "messages": [
                 {
                     "role": "system",
-                    "content": f"Is the user only asking to open or switch to {app}? Choose open. For questions, other actions, uncertainty or multiple steps choose pass. /no_think",
+                    "content": f"{prompt} For questions, other actions, uncertainty or multiple steps choose pass. /no_think",
                 },
                 {"role": "user", "content": text},
             ],
@@ -187,7 +204,7 @@ class Router:
                     "name": "route",
                     "schema": {
                         "type": "object",
-                        "properties": {"action": {"type": "string", "enum": ["open", "pass"]}},
+                        "properties": {"action": {"type": "string", "enum": [*choices, "pass"]}},
                         "required": ["action"],
                         "additionalProperties": False,
                     },
@@ -196,14 +213,14 @@ class Router:
         }
         try:
             async with (
-                asyncio.timeout(self.settings["timeout_seconds"]),
+                asyncio.timeout(min(0.8, self.settings["timeout_seconds"])),
                 httpx.AsyncClient(trust_env=False, follow_redirects=False) as client,
             ):
                 res = await client.post(f"http://127.0.0.1:{PORT}/v1/chat/completions", json=payload)
                 res.raise_for_status()
                 data = json.loads(res.json()["choices"][0]["message"]["content"])
-                if data == {"action": "open"}:
-                    return instant.Intent("open", text=app)
+                if isinstance(data, dict) and set(data) == {"action"}:
+                    return choices.get(data["action"])
         except (TimeoutError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             pass
         return None
@@ -260,16 +277,18 @@ class Router:
         if not re.match(r"(?:open|launch|play|bring up|pull up|switch to)\b", request, re.I):
             return None
         parts = re.split(r",?\s+and(?:\s+then)?\s+", request, flags=re.I)
-        if len(parts) == 2 and all(p.strip() for p in parts):
+        if 2 <= len(parts) <= 4 and all(p.strip() for p in parts):
             steps = tuple(self.shortcut(self.expand(part.strip())) for part in parts)
             if all(steps):
                 return instant.Intent("sequence", steps=steps)
         return None
 
-    async def route(self, text, *, table=None, local_ready=True, **context):
+    async def route(self, text, *, table=None, local_ready=True, contextual=False, recent=None, **context):
         started = time.monotonic()
         request = self.expand(text)
-        if request.isprintable() and (action := self.voice_action(request)):
+        bundle = desktop.browser(context.get("app")) if contextual else None
+        action = desktop.match(request, bundle, recent) if contextual and request.isprintable() else None
+        if request.isprintable() and (action := action or self.voice_action(request)):
             self.record("Native", routing_ms=round((time.monotonic() - started) * 1000, 2))
             return action, "Native", request
         intent = instant.match(request, **context)
@@ -326,7 +345,7 @@ class Router:
         route = "Native"
         if not intent:
             inference_start = time.monotonic()
-            intent = await self.classify(request) if local_ready else None
+            intent = await self.classify(request, bundle) if local_ready else None
             if intent:
                 self.record("Local", inference_ms=round((time.monotonic() - inference_start) * 1000, 2))
             route = "Local" if intent else "Spark"

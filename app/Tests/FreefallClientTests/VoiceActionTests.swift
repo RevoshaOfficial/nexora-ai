@@ -81,4 +81,13 @@ struct VoiceActionTests {
         #expect(!Executor(mode: .dryRun, targetApp: "Safari").closeClaude(cmd).ok)
         #expect(!Executor(mode: .dryRun).closeClaude(.press(keys: ["cmd", "q"])).ok)
     }
+    @Test func browserActionsAreBounded() {
+        let tab = Command.press(keys: ["cmd", "t"])
+        let dry = Executor(mode: .dryRun)
+        #expect(dry.browserAction("org.mozilla.firefox", command: tab).ok)
+        #expect(!dry.browserAction("com.apple.Terminal", command: tab).ok)
+        #expect(!dry.browserAction("org.mozilla.firefox", command: .press(keys: ["cmd", "q"])).ok)
+        #expect(!Executor(mode: .guide).browserAction("org.mozilla.firefox", command: tab).ok)
+        #expect(!Executor(mode: .dryRun, targetApp: "Kitty").browserAction("org.mozilla.firefox", command: tab).ok)
+    }
 }

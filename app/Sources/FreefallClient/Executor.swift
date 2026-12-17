@@ -714,6 +714,27 @@ public final class Executor {
         return node.node(kAXFocusedWindowAttribute) ?? node.node(kAXMainWindowAttribute)
     }
 
+    // On the serial input queue, pin keys to the expected browser for this
+    // command only. Drive also rechecks its process before each key event.
+    func browserAction(_ bundle: String, command: Command) -> ExecOutcome {
+        let failure = ExecOutcome(ok: false, error: "browser_changed", via: "none")
+        guard ["org.mozilla.firefox", "com.apple.Safari", "com.google.Chrome",
+               "com.brave.Browser", "com.microsoft.edgemac"].contains(bundle),
+              targetApp == nil, held.isEmpty, mode != .guide,
+              case .press(let keys) = command,
+              ["cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab", "cmd+[", "cmd+]",
+               "cmd+r", "cmd+f", "cmd+l", "cmd+=", "cmd+-", "cmd+0"].contains(keys.joined(separator: "+"))
+        else { return failure }
+        if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run") }
+        guard let front = Apps.frontmost, front.bundleIdentifier == bundle,
+              Apps.find(bundle)?.processIdentifier == front.processIdentifier else { return failure }
+        let restricted = restrictClicksToTarget
+        targetApp = bundle
+        restrictClicksToTarget = true
+        defer { targetApp = nil; restrictClicksToTarget = restricted }
+        return execute(command, mapping: nil)
+    }
+
     // These commands still pass the normal safety gate. Never post a blind Space
     // or Cmd+W to whatever happens to have focus after a confirmation.
     func windowAction(_ action: String, command: Command, approved: AXNode?, active: () -> Bool) -> ExecOutcome {
