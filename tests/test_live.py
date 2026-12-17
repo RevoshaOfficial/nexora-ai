@@ -128,6 +128,76 @@ def test_gemini_events_parsing():
     assert kinds[-1][0] == "closed"
 
 
+def _gemini_events(msgs):
+    b = GeminiLiveBackend(api_key="k")
+    b.session = StubGeminiSession(msgs)
+
+    async def run():
+        return [e async for e in b.events()]
+
+    return asyncio.run(run())
+
+
+def _heard(msgs):
+    return [(e.text, e.final) for e in _gemini_events(msgs) if e.kind == "transcript_in"]
+
+
+def test_gemini_final_transcript_is_the_whole_utterance():
+    # Google's own transcription test (#1807): "finished" marks the last piece.
+    said = [
+        {"serverContent": {"inputTranscription": {"text": "hello", "finished": False}}},
+        {"serverContent": {"inputTranscription": {"text": " world", "finished": True}}},
+    ]
+    assert _heard(said) == [("hello", False), ("hello world", True)]
+
+
+def test_gemini_final_transcript_with_no_text_closes_the_utterance():
+    said = [
+        {"serverContent": {"inputTranscription": {"text": "open"}}},
+        {"serverContent": {"inputTranscription": {"text": " mail"}}},
+        {"serverContent": {"inputTranscription": {"finished": True}}},
+        {"serverContent": {"inputTranscription": {"finished": True}}},
+    ]
+    assert _heard(said) == [("open", False), (" mail", False), ("open mail", True)]
+
+
+def test_gemini_utterances_never_run_together():
+    said = [
+        {"serverContent": {"inputTranscription": {"text": "one"}}},
+        {"serverContent": {"turnComplete": True}},
+        {"serverContent": {"inputTranscription": {"text": "two", "finished": True}}},
+        {"serverContent": {"inputTranscription": {"text": "three"}}},
+        {"voiceActivity": {"type": "ACTIVITY_START"}},
+        {"serverContent": {"inputTranscription": {"text": "four", "finished": True}}},
+    ]
+    finals = [text for text, final in _heard(said) if final]
+    assert finals == ["two", "four"]
+
+
+def test_live_agent_shows_the_whole_gemini_caption():
+    """The last caption the Mac overlay shows keeps the first word (#1807)."""
+    said = _gemini_events(
+        [
+            {"serverContent": {"inputTranscription": {"text": "hello", "finished": False}}},
+            {"serverContent": {"inputTranscription": {"text": " world", "finished": True}}},
+        ]
+    )
+
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""), ws=AsyncMock())
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        try:
+            for ev in said:
+                if ev.kind == "transcript_in":
+                    await agent._on_event(ev)
+        finally:
+            await s.close()
+        return [json.loads(c.args[0]) for c in s.ws.send.await_args_list]
+
+    captions = [(e["data"]["text"], e["data"]["final"]) for e in asyncio.run(run()) if e["type"] == "live.transcript"]
+    assert captions == [("hello", False), ("hello world", True)]
+
+
 @pytest.mark.parametrize("backend", [GeminiLiveBackend, OpenAIRealtimeBackend])
 def test_live_uses_system_socks_proxy(backend, monkeypatch):
     from python_socks.async_.asyncio import Proxy
