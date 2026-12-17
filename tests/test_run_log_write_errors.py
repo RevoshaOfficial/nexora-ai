@@ -46,28 +46,37 @@ class FailedModel(FakeProvider):
         yield
 
 
+def _session(store):
+    """A dry-run session whose run log is `store`."""
+    s = Session(Config(provider="fake", decider="fake"))
+    s.local = False
+    s.mode, s.consent, s.modes = "dry-run", True, {"dry-run", "background", "drive"}
+    s.ring.push(Frame(b"test", 80, 60, s.clock.now()))
+    s.emit = AsyncMock()
+
+    async def acked(key, kind, timeout, *, cmds):
+        return {"ok": True}
+
+    s.request = acked
+    s.telemetry = Telemetry("unused", s.clock, enabled=False)
+    s.telemetry.path, s.telemetry._fh = "runs/session.jsonl", store
+    return s
+
+
+def _errors(s):
+    return [c.kwargs for c in s.emit.await_args_list if c.args == ("error",)]
+
+
 def _task(store, model):
     """One planner task in a dry-run session whose run log is `store`."""
 
     async def go():
-        s = Session(Config(provider="fake", decider="fake"))
-        s.local = False
-        s.mode, s.consent, s.modes = "dry-run", True, {"dry-run", "background", "drive"}
-        s.ring.push(Frame(b"test", 80, 60, s.clock.now()))
-        s.emit = AsyncMock()
-
-        async def acked(key, kind, timeout, *, cmds):
-            return {"ok": True}
-
-        s.request = acked
-        s.telemetry = Telemetry("unused", s.clock, enabled=False)
-        s.telemetry.path, s.telemetry._fh = "runs/session.jsonl", store
+        s = _session(store)
         task = s.tasks.add("open Notepad", activate=True)
         s.current = task.id
         try:
             await s.plan(s.brain(planning=True, model=model), task)
-            errors = [c.kwargs for c in s.emit.await_args_list if c.args == ("error",)]
-            return errors, s.tasks.notes(task.id)
+            return _errors(s), s.tasks.notes(task.id)
         finally:
             await s.close()
 
@@ -93,6 +102,27 @@ def test_a_finished_task_stays_done_when_the_disk_fills_up(capsys, fail_from):
     assert fail_from not in _types(store.kept)
     err = capsys.readouterr().err
     assert err.count("run log stopped: cannot write runs/session.jsonl: No space left on device") == 1
+
+
+@pytest.mark.parametrize("fail_from", ["task_start", "timing", "run_done"])  # task_start: its first write
+def test_the_next_task_in_the_session_still_starts_and_finishes(capsys, fail_from):
+    async def go():
+        s = _session(FullDisk(fail_from))
+        try:
+            first = s.tasks.add("open Notepad", activate=True)
+            s.current = first.id
+            await s.plan(s.brain(planning=True, model=FakeProvider(script='done "opened"\n')), first)
+            await s.start("open Notepad again", provider="fake:scripted")  # logs task_start first
+            second = s.current
+            await s.job
+            return _errors(s), first.id, second, s.tasks.get(second).status
+        finally:
+            await s.close()
+
+    errors, first, second, status = asyncio.run(go())
+    assert errors == []  # on main: start() raises OSError: [Errno 28] ...
+    assert second != first and status == "done"
+    assert capsys.readouterr().err.count("run log stopped") == 1
 
 
 def test_a_model_failure_keeps_its_own_message(capsys):
