@@ -682,7 +682,9 @@ def split_lines(raw: Any) -> list[str]:
     return out[:MAX_LINES_PER_CALL]
 
 
-def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[str, list[dict]]:
+def build_input(
+    messages: Sequence[Message], images: Sequence[Frame], *, preamble: bool = True
+) -> tuple[str, list[dict]]:
     """(instructions, turn input). Images go inline as data URLs, never to disk."""
     system = "\n\n".join(m.content for m in messages if m.role == "system" and m.content)
     convo = [m for m in messages if m.role != "system" and m.content]
@@ -694,7 +696,7 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[s
     items.append(
         {"type": "text", "text": text or "Look at the screen and choose the next commands.", "text_elements": []}
     )
-    return TOOL_PREAMBLE + system, items
+    return (TOOL_PREAMBLE if preamble else "") + system, items
 
 
 class ChatGPTProvider:
@@ -747,16 +749,17 @@ class ChatGPTProvider:
         failure here changes nothing: the first request reports it as before."""
         await self._client()
 
-    def _thread_params(self, instructions: str) -> dict:
+    def _thread_params(self, instructions: str, *, plain: bool = False) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
             "sandbox": "read-only",
             "approvalPolicy": "never",
             "ephemeral": True,
-            "dynamicTools": [TOOL_SPEC],
             "config": {"web_search": "disabled"},
             "serviceName": "freefall",
         }
+        if not plain:
+            p["dynamicTools"] = [TOOL_SPEC]
         if self.workdir:
             p["cwd"] = self.workdir
         if self.model:
@@ -771,10 +774,25 @@ class ChatGPTProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
+        async for chunk in self._stream(messages, images=images, plain=False):
+            yield chunk
+
+    async def stream_text(self, messages: list[Message], *, images: Sequence[Frame] = ()) -> AsyncIterator[str]:
+        """Plain text reply (no command-line tool), for writing text to type."""
+        async for chunk in self._stream(messages, images=images, plain=True):
+            yield chunk
+
+    async def _stream(
+        self,
+        messages: list[Message],
+        *,
+        images: Sequence[Frame] = (),
+        plain: bool = False,
+    ) -> AsyncIterator[str]:
         self.timing = StreamTiming()
         client = await self._client()
-        instructions, items = build_input(messages, images)
-        started = await client.request("thread/start", self._thread_params(instructions))
+        instructions, items = build_input(messages, images, preamble=not plain)
+        started = await client.request("thread/start", self._thread_params(instructions, plain=plain))
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
@@ -817,7 +835,12 @@ class ChatGPTProvider:
                 method = msg.get("method")
                 params = msg.get("params") or {}
                 if "id" in msg:  # a request from Codex
-                    if method == "item/tool/call" and params.get("tool") == TOOL_NAME and not params.get("namespace"):
+                    if (
+                        not plain
+                        and method == "item/tool/call"
+                        and params.get("tool") == TOOL_NAME
+                        and not params.get("namespace")
+                    ):
                         call = str(params.get("callId") or "")
                         lines = split_lines(params.get("arguments"))
                         repeat = bool(call) and call in calls_seen
@@ -850,7 +873,7 @@ class ChatGPTProvider:
                 if method == "item/started":
                     kind = (params.get("item") or {}).get("type")
                     tool = (params.get("item") or {}).get("tool")
-                    if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and tool != TOOL_NAME):
+                    if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and (plain or tool != TOOL_NAME)):
                         raise ProviderError(
                             f"Codex started a {kind} step, which Freefall does not allow; the step was stopped"
                         )
@@ -879,7 +902,11 @@ class ChatGPTProvider:
                         err = t.get("error") or {}
                         raise ProviderError(f"Codex turn failed: {str(err.get('message') or 'unknown')[:200]}")
                     break
-            if not sent_lines and "".join(text).strip():
+            if plain:
+                if "".join(text).strip():
+                    self.timing.mark_token()
+                    yield "".join(text)
+            elif not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the
                 # safety gate decide what they are, as for any text provider.
                 self.timing.mark_token()

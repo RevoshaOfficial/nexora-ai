@@ -1528,9 +1528,12 @@ class Brain:
         )
         messages = [Message("system", control.WRITE_SYSTEM_PROMPT), Message("user", context)]
         chunks: list[str] = []
-        async for chunk in provider.stream(
-            messages, images=[frame], max_tokens=max(200, min(self.cfg.max_tokens, 800))
-        ):
+        plain = getattr(provider, "stream_text", None)
+        if plain is not None:
+            stream = plain(messages, images=[frame])
+        else:
+            stream = provider.stream(messages, images=[frame], max_tokens=max(200, min(self.cfg.max_tokens, 800)))
+        async for chunk in stream:
             if self.killswitch.stopped or self.interrupted.is_set():
                 raise RuntimeError("stopped while writing text")
             chunks.append(str(chunk))

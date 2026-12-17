@@ -317,6 +317,30 @@ def test_normal_llm_writes_text_for_generate_action():
     assert not any("next_character" in c["names"] for c in decider.calls)
 
 
+def test_writer_provider_with_plain_text_stream_is_preferred():
+    request = "draft a note"
+    options = build_options(frame(SessionClock()), None, request)
+    generate = next(o for o in options if o.kind == "generate" and o.target is None)
+
+    class PlainWriter:
+        name = "plain:writer"
+        used = False
+
+        async def stream_text(self, messages, *, images=()):
+            self.used = True
+            yield "hello from codex"
+
+        async def stream(self, *args, **kwargs):
+            raise AssertionError("stream_text should be used")
+
+    writer = PlainWriter()
+    decider = ScriptedDecider([generate.label])
+    brain, _ = make_brain(decider, text_provider=writer)
+    result = asyncio.run(brain.run(request))
+    assert writer.used and result.status == "done"
+    assert result.timings[0].command == 'type "hello from codex"'
+
+
 def test_normal_llm_writer_cleans_fences_and_falls_back_on_error():
     assert clean_writer_text('```text\n"Hello"\n```') == "Hello"
     assert clean_writer_text('"hello there"') == "hello there"

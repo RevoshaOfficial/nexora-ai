@@ -808,3 +808,22 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+def test_stream_text_uses_locked_down_thread_with_no_command_tool():
+    async def turn(t):
+        await t.from_codex.put(note("item/started", item={"type": "agentMessage", "id": "a"}))
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="Hello "))
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="Anna"))
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        return "".join([c async for c in p.stream_text(MSGS, images=[FRAME])])
+
+    text, t = run_memory(turn, consume)
+    assert text == "Hello Anna"
+    start = next(m for m in t.sent if m.get("method") == "thread/start")["params"]
+    assert start["sandbox"] == "read-only" and start["approvalPolicy"] == "never" and start["ephemeral"] is True
+    assert "dynamicTools" not in start
+    turn_start = next(m for m in t.sent if m.get("method") == "turn/start")["params"]
+    assert turn_start["input"][1]["text"] == "Task: open a new Safari tab"
