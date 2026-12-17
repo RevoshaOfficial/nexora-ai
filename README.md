@@ -528,6 +528,8 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
+**Ollama running, but Freefall can’t find your model?** On the machine running the Freefall brain, check the default endpoint with `curl -fsS http://localhost:11434/v1/models` (use `curl.exe` in Windows PowerShell). If the connection is refused, check that Ollama is running on that host and port. If the request succeeds, look for your model in `data` and use its exact `id`, including the tag, after `ollama:`. An empty `data` array means this server lists no models. If you configured a different base URL, append `/models` to that URL instead.
+
 **My Ollama-compatible endpoint requires a Bearer key.** Set `OLLAMA_API_KEY` in the environment of the process that starts the brain, and the gateway's URL in the brain's config (`~/.config/freefall/config.toml`):
 
 ```toml
@@ -546,6 +548,8 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 **Do I need Xcode?** No. The Command Line Tools build and test everything.
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
+
+**Windows installed, but Freefall won’t start?** Open a new PowerShell window after installing the MSI and run `Get-Command freefall-windows -All`. If nothing resolves, check that Freefall appears in Installed apps and that the installer’s `bin` folder is on PATH. If several copies appear, check which one comes first. Once the command resolves, start the Freefall brain with `freefall-brain.cmd` in one window and run `freefall-windows --fake` in another. This checks the connection without capturing your screen or controlling input. If it fails, check the first window for startup errors before reinstalling.
 
 **Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
 
