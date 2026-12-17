@@ -187,6 +187,7 @@ class GeminiInteractionsBackend:
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self._system, self._tools = system, tuple(tools)
         self._closed = False
+        self._usage_seen = Usage()  # Only a new interaction starts at zero.
         await self._open()
         try:
             await self._send(create_event(self.model, system, tools, thinking=self.thinking, voice=self.voice))
@@ -414,7 +415,8 @@ class GeminiInteractionsBackend:
         for k in total.__dataclass_fields__:
             v = max(0, getattr(total, k) - getattr(self._usage_seen, k))
             setattr(d, k, v)
-        self._usage_seen = total
+        # A missing or older counter must not make us count those tokens again.
+        self._usage_seen.add(d)
         return d
 
     async def close(self) -> None:
