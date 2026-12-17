@@ -61,10 +61,17 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// `closed` says the question is settled (answered, timed out, or stopped).
 /// No answer by the brain's countdown is a no.
 pub struct ConfirmHook {
-    pub ask: Box<dyn FnMut(&str, &str)>,
-    pub answer: Box<dyn FnMut(&str) -> Option<bool>>,
-    pub closed: Box<dyn FnMut(&str)>,
+    pub ask: AskUser,
+    pub answer: UserAnswer,
+    pub closed: QuestionClosed,
 }
+
+/// Show a question: (id, summary).
+pub type AskUser = Box<dyn FnMut(&str, &str)>;
+/// The user's answer to question `id`, once given.
+pub type UserAnswer = Box<dyn FnMut(&str) -> Option<bool>>;
+/// Question `id` is settled: take it away.
+pub type QuestionClosed = Box<dyn FnMut(&str)>;
 
 /// Opens an app, folder or link by the name in an `open "..."` line and says
 /// how (`via`). It resolves the name itself and never runs a command line.
