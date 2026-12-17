@@ -4,7 +4,7 @@
 //! wake the UI thread with a window message; nothing here blocks the window.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -706,17 +706,7 @@ impl Host {
                 self.post_overlay(HostMsg::ConfirmRequest { id, summary });
             }
             Event::ConfirmClosed(id) => self.post_overlay(HostMsg::ConfirmClosed { id }),
-            Event::Latency(ms) => {
-                use std::io::Write;
-                let line = format!("latency: request to first action {ms} ms");
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.app_log)
-                {
-                    let _ = writeln!(f, "{line}");
-                }
-            }
+            Event::Latency(ms) => note(&self.app_log, &format!("latency: request to first action {ms} ms")),
             Event::SessionFailed(why) => {
                 self.notice("error", why);
                 self.out.push(Action::Show { focus: Some(None) });
@@ -874,7 +864,23 @@ fn acts(line: &str) -> bool {
 /// The live session on its own thread: Drive on the whole screen, with the
 /// user's recorded consent, the input monitor (takeover, Esc twice), the
 /// floating drop's confirmations and the app launcher.
-fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms: Confirms, wake: Wake, _log: PathBuf) {
+/// One line in app.log (local only: what the app measured and why a session
+/// stopped; no screen content, no keys).
+fn note(log: &Path, line: &str) {
+    use std::io::Write;
+    if let Some(dir) = log.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms: Confirms, wake: Wake, log: PathBuf) {
+    #[cfg(debug_assertions)]
+    let trace_log = log.clone();
+    #[cfg(debug_assertions)]
+    let started = Instant::now();
     let result = (|| -> Result<(), String> {
         crate::win::init()?;
         let backends = crate::win::backends(None, false)?;
@@ -906,6 +912,12 @@ fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms:
         let mut first_act: Option<String> = None;
         let wake = wake.clone();
         runner::run_session(crate::CLIENT_NAME, opts, backends, hooks, move |e| {
+            // Debug builds: every session event, for the on-screen tests.
+            #[cfg(debug_assertions)]
+            note(
+                &trace_log,
+                &format!("session {:.2}s {e:?}", started.elapsed().as_secs_f64()),
+            );
             let mut msgs = Vec::new();
             match e {
                 RunEvent::Session { .. } => msgs.push(status("listening")),
@@ -945,6 +957,7 @@ fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms:
         })
     })();
     if let Err(e) = result {
+        note(&log, &format!("live session stopped: {e}"));
         wake.send(Event::SessionFailed(format!("The live session stopped: {e}")));
     }
     wake.send(Event::SessionEnded(id));

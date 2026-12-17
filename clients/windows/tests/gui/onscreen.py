@@ -312,8 +312,9 @@ def session(app: App) -> None:
 
     # Ctrl+Space (a real key press: the hotkey) starts the session.
     keys(VK_CONTROL, VK_SPACE)
-    app.wait_overlay(sess("starting"), "session starting", 15)
+    # The window's facts are noted as it is shown, just before "starting".
     facts = app.wait_overlay(lambda m: m.get("type") == "_overlay", "the drop is shown", 15) or {}
+    app.wait_overlay(sess("starting"), "session starting", 15)
     ex = int(facts.get("exstyle", 0))
     check(facts.get("affinity") == WDA_EXCLUDEFROMCAPTURE, f"the drop is left out of screen capture ({facts})")
     check(bool(ex & WS_EX_TOPMOST) and bool(ex & WS_EX_TOOLWINDOW), "the drop is topmost and not in Alt+Tab")
@@ -413,10 +414,11 @@ def main() -> int:
     finally:
         if app.proc.poll() is None:
             app.proc.kill()
-        log = app.home / "local" / "Freefall" / "logs" / "brain.log"
-        if log.exists():
-            print("---- brain.log (last 40 lines)")
-            print("\n".join(log.read_text("utf-8", "replace").splitlines()[-40:]))
+        for name, lines in (("brain.log", 40), ("app.log", 200)):
+            log = app.home / "local" / "Freefall" / "logs" / name
+            if log.exists():
+                print(f"---- {name} (last {lines} lines)")
+                print("\n".join(log.read_text("utf-8", "replace").splitlines()[-lines:]))
 
 
 def run(app: App, before: set[int]) -> int:
