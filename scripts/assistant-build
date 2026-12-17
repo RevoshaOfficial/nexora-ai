@@ -2,6 +2,11 @@
 # Build one local Spark app. The standard build path is a relative alias.
 set -eu
 cd "$(dirname "$0")/.."
+# A linked worktree may publish to the main checkout without changing its branch.
+root=$(cd "${YOCHAT_INSTALL_ROOT:-$PWD}" && pwd -P)
+test "$(git rev-parse --path-format=absolute --git-common-dir)" = "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)" || exit 1
+python="$root/.venv/bin/python"
+test -x "$python" || exit 1
 mkdir -p local/cache/tmp local/logs
 export CLANG_MODULE_CACHE_PATH="$PWD/local/cache/clang" TMPDIR="$PWD/local/cache/tmp"
 swift build --package-path app --cache-path "$PWD/local/cache/swift" -c release --product YoChat
@@ -10,6 +15,18 @@ dest="$stage/YoChat.app"
 mkdir -p "$dest/Contents/MacOS" "$dest/Contents/Resources"
 cp app/.build/release/YoChat "$dest/Contents/MacOS/YoChat"
 cp app/Resources/Freefall-Info.plist "$dest/Contents/Info.plist"
+"$python" - "$dest/Contents/Resources/brain/freefall" <<'BRAIN'
+import shutil, sys
+shutil.copytree("src/freefall", sys.argv[1], ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+BRAIN
+PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 PYTHONPATH="$dest/Contents/Resources/brain" "$python" - <<'VERIFY'
+from pathlib import Path
+from freefall import assistant
+from freefall.server.session import Session
+import os
+assert assistant.SOURCE == Path(os.environ["PYTHONPATH"]).resolve()
+VERIFY
+plutil -insert YoChatRevision -string "$(git rev-parse --short HEAD)" "$dest/Contents/Info.plist"
 cp assets/stripe-icon.png "$dest/Contents/Resources/"
 cp app/Resources/AppIcon.icns "$dest/Contents/Resources/"
 plutil -insert FreefallSparkModel -string "${FREEFALL_SPARK_MODEL:-holo4-27b}" "$dest/Contents/Info.plist"
@@ -21,7 +38,8 @@ if [ "$sign_id" = "-" ]; then echo "Signing ad hoc (no Apple Development certifi
 codesign --force --options runtime --entitlements app/Resources/Freefall.entitlements --sign "$sign_id" "$dest"
 codesign --verify --strict "$dest"
 # Atomically swap complete bundles. Never truncate a running executable.
-.venv/bin/python - "$dest" <<'SWAP'
+cd "$root"
+"$python" - "$dest" <<'SWAP'
 import ctypes, os, pathlib, shutil, sys
 src = pathlib.Path(sys.argv[1])
 dst = pathlib.Path("local/YoChat.app")

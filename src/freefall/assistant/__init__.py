@@ -29,7 +29,9 @@ def begin_request():
     request_id.set(uuid.uuid4().hex)
 
 
-ROOT = Path(__file__).resolve().parents[3] / "local"
+SOURCE = Path(__file__).resolve().parents[2]
+# Signed app: local/YoChat.app/Contents/Resources/brain/freefall/assistant.
+ROOT = SOURCE.parents[3] if SOURCE.name == "brain" and SOURCE.parent.name == "Resources" else SOURCE.parent / "local"
 PORT = 18179
 FILES = ("settings", "applications", "aliases")
 COMPLEX = re.compile(

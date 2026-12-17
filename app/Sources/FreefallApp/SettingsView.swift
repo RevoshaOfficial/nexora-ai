@@ -599,7 +599,7 @@ struct SettingsView: View {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
                         Text("Freefall").font(T.title)
-                        Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
+                        Text("Version \(Freefall.version) · \(Bundle.main.object(forInfoDictionaryKey: "YoChatRevision") as? String ?? "development")").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
             }

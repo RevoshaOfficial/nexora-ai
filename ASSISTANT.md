@@ -106,3 +106,9 @@ The caption panel on the main display shows the preview, recognised command and 
 - “Turn down the volume” changes the default output by one step on devices supporting software volume. “Pause and turn the volume down” runs the second step only if the first succeeds.
 - “Close the terminal” targets Kitty. “Close this window” targets the front window. Approve the named window before closing it. A change of window cancels the close.
 - “Thank you” acknowledges feedback. It never approves a confirmation or starts a planner task.
+
+### Browser shortcuts and deployment
+
+In full-screen Drive or Background, try “open a new tab”, “restore the last closed tab”, “go back twice” or “select the address bar”. Yo Chat rechecks the front browser before sending keys. With no supported browser in front, a new tab targets Firefox. “Search the web for …” opens Google in Firefox. Search terms go to Google. “Another one” repeats a successful new, next or previous tab command in the same browser for up to 60 seconds. Stop clears this temporary context. Qwen can map indirect tab requests to a small list of shortcuts. Unresolved requests retain the Spark route.
+
+The local build includes the matching Python source and shows the Git revision in Settings. It shares the installation’s existing virtual environment, configuration and models. To publish from a linked worktree, set YOCHAT_INSTALL_ROOT to the absolute path of the installation checkout when running ./scripts/assistant-build. The builder checks both directories belong to the same repository and verifies the signed bundle before swapping it into place. Rebuild from an earlier revision to roll back.

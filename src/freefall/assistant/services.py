@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import ROOT
+from . import ROOT, SOURCE
 
 WHISPER = ROOT / "engines/whisper.cpp/whisper-server"
 BASE = ROOT / "models/whisper-base/ggml-base.bin"
@@ -181,7 +181,7 @@ class Supervisor:
 def launch():
     """The brain holds the write end. EOF also cleans up after a crash."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "SSH_AUTH_SOCK", "LANG") if k in os.environ}
-    env.update(PYTHONPATH=str(ROOT.parent / "src"), PYTHONDONTWRITEBYTECODE="1")
+    env.update(PYTHONPATH=str(SOURCE), PYTHONDONTWRITEBYTECODE="1")
     with (ROOT / "logs/services.log").open("a") as log:
         return subprocess.Popen(
             [sys.executable, "-m", "freefall.assistant.services"],
