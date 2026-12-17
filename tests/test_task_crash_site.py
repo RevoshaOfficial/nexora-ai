@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from freefall import clock
 from freefall.brain import loop, stream_guard
 from freefall.brain.loop import Brain, RunResult
 from freefall.clock import ActionTiming
@@ -111,23 +112,26 @@ def _plan(s, script, request=_acked):
 
 
 def test_a_crash_after_the_run_names_where_it_raised(monkeypatch, capsys):
-    """Public #1226's first fault: a clock report for an action timing with no
-    command id ends the task after the run."""
+    """A fault in the clock report that runs after the run ends the task (as
+    public #1226's missing command id once did): here an app-response time
+    that is not a number."""
 
-    async def run_leaving_a_timing_without_an_id(self, task):
+    async def run_leaving_a_bad_timing(self, task):
         timing = ActionTiming(1, 1, "click 10 10", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-        timing.app_response_t = 0.1
+        timing.extra["cmd_id"] = "c1"
+        timing.app_response_t = "0.1"
         self.timings.append(timing)
         return RunResult("done", summary="typed hello")
 
-    monkeypatch.setattr(Brain, "run", run_leaving_a_timing_without_an_id)
+    monkeypatch.setattr(Brain, "run", run_leaving_a_bad_timing)
     errors, notes = _plan(_session(), 'done "x"\n')
-    message = "Task failed: KeyError: 'cmd_id'"
-    assert errors == [{"code": "task", "message": message}]
+    assert [e["code"] for e in errors] == ["task"]
+    message = errors[0]["message"]
+    assert message.startswith("Task failed: TypeError") and not SITE.search(message)
     assert notes == [message]  # History: the message alone
-    line = _line_of(dispatch.SessionBrain.report, 'timing.extra["cmd_id"]')
+    line = _line_of(clock.ms, "return round(")
     err = capsys.readouterr().err
-    assert f"task 1 failed: {message} (at freefall.server.dispatch:{line} in SessionBrain.report)" in err
+    assert f"task 1 failed: {message} (at freefall.clock:{line} in ms)" in err
 
 
 def test_a_crash_during_a_turn_names_where_it_raised(capsys):
@@ -164,33 +168,25 @@ def test_a_bug_reading_the_reply_still_gets_its_site(monkeypatch, capsys, owner)
     assert re.search(r"turn 1 raised KeyError at freefall\.brain\.loop:\d+ in Brain\._turn", err), err
 
 
-def _failing_provider(module, error):
-    """A FakeProvider whose stream raises `error`, defined as if in `module`."""
+def _failing_provider(module, error, library=False):
+    """A FakeProvider whose stream raises `error`, defined as if in `module`.
+    With `library`, a function outside Freefall raises it, as httpx raises a
+    ConnectError in httpx._transports under the adapter."""
     scope = {"__name__": module, "FakeProvider": FakeProvider, "httpx": httpx, "ProviderError": ProviderError}
-    body = f"class Failing(FakeProvider):\n    async def stream(self, *args, **kwargs):\n        raise {error}\n        yield\n"
+    raising = f"raise {error}"
+    if library:
+        lib = {"__name__": "transportlib", "httpx": httpx}
+        exec(compile(f"def send():\n    raise {error}\n", "transportlib.py", "exec"), lib)
+        scope["send"], raising = lib["send"], "send()"
+    body = f"class Failing(FakeProvider):\n    async def stream(self, *args, **kwargs):\n        {raising}\n        yield\n"
     exec(compile(body, "failing.py", "exec"), scope)
     return scope["Failing"](script="")
 
 
-@pytest.mark.parametrize(
-    "module, error, shown",
-    [
-        (
-            __name__,
-            "ProviderError('HTTP 429 from api.example.com: rate limited')",
-            "HTTP 429 from api.example.com: rate limited",
-        ),
-        # Transport errors leave the adapter unwrapped (providers/_http.py).
-        ("freefall.providers.example", "httpx.ConnectError('connection refused')", "ConnectError: connection refused"),
-    ],
-)
-def test_a_failed_model_call_adds_no_site(capsys, module, error, shown):
-    """A model's failure names the model already; where the adapter raised
-    is not a Freefall bug to locate."""
-
+def _plan_with(model):
     async def go():
         s = _session()
-        b = s.brain(planning=True, model=_failing_provider(module, error))
+        b = s.brain(planning=True, model=model)
         task = s.tasks.add("open Notepad", activate=True)
         s.current = task.id
         try:
@@ -199,10 +195,48 @@ def test_a_failed_model_call_adds_no_site(capsys, module, error, shown):
         finally:
             await s.close()
 
-    errors = asyncio.run(go())
-    assert errors == [{"code": "error", "message": f"Model call failed (fake:scripted): {shown}"}]
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "module, error, library, shown",
+    [
+        (
+            "freefall.providers.example",
+            "ProviderError('HTTP 429 from api.example.com: rate limited')",
+            False,
+            "HTTP 429 from api.example.com: rate limited",
+        ),
+        # Transport errors leave the adapter unwrapped (providers/_http.py),
+        # raised inside the HTTP library.
+        (
+            "freefall.providers.example",
+            "httpx.ConnectError('connection refused')",
+            True,
+            "ConnectError: connection refused",
+        ),
+    ],
+)
+def test_a_failed_model_call_adds_no_site(capsys, module, error, library, shown):
+    """A model's failure names the model already; where the adapter raised
+    is not a Freefall bug to locate."""
+    errors = _plan_with(_failing_provider(module, error, library))
+    # The message is the model failure's own (with its next step and retry
+    # note), unchanged by this logging.
+    assert [e["code"] for e in errors] == ["error"]
+    assert errors[0]["message"].startswith("Model call failed (fake:scripted): ")
+    assert shown in errors[0]["message"] and not SITE.search(errors[0]["message"])
     err = capsys.readouterr().err
     assert "raised" not in err and not SITE.search(err)
+
+
+def test_a_bug_in_the_adapters_own_code_gets_its_site(capsys):
+    """Not every error of a model call is the model's: one that the adapter's
+    own code raises (a reply shape it did not expect) is a Freefall bug."""
+    errors = _plan_with(_failing_provider("freefall.providers.example", "KeyError('choices')"))
+    assert [e["code"] for e in errors] == ["error"]
+    err = capsys.readouterr().err
+    assert "turn 1 raised KeyError at freefall.providers.example:3 in Failing.stream" in err, err
 
 
 def test_a_plain_task_logs_no_site(capsys):
