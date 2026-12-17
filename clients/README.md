@@ -36,6 +36,11 @@ the bound app), guide (explain, point and draw; the client refuses every
 acting command itself) and drive (needs the app's consent flow, so the
 headless binaries refuse it).
 
+For either client, use the brain's listening port (1–65535) in `--brain`.
+For example, pair `freefall serve --port 8799` with
+`--brain ws://127.0.0.1:8799/v1/session`. A server started with `--port 0`
+gets a port from the operating system. Use that assigned port in the URL.
+
 ## Linux client
 
 ```
