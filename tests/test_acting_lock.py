@@ -152,6 +152,26 @@ def test_a_lock_file_left_read_only_is_named_not_the_home_folder(tmp_path, monke
     assert str(lock) in err and "home folder" not in err and "Traceback" not in err
 
 
+def test_another_error_on_an_existing_lock_keeps_the_general_advice(tmp_path, monkeypatch):
+    """Only a refusal points at the file: removing it would not help with too
+    many open files or a disk error."""
+    lock = tmp_path / acting.FILE_NAME
+    lock.write_text("")
+    monkeypatch.setattr(acting, "lock_path", lambda: lock)
+    real_open = os.open
+
+    def failing(path, flags, *args, **kwargs):
+        if os.fspath(path) == str(lock):
+            raise OSError(5, "Input/output error", str(lock))  # EIO
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", failing)
+    with pytest.raises(acting.LockUnavailable, match="home folder is writable") as refused:
+        with acting.acting():
+            pass
+    assert "remove that file" not in str(refused.value)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="the read-only attribute is Windows'")
 def test_a_lock_file_with_the_read_only_attribute_is_named(tmp_path, monkeypatch):
     lock = tmp_path / acting.FILE_NAME

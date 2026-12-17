@@ -48,8 +48,9 @@ class LockUnavailable(AgentActing):
     """The lock file cannot be created or opened (a read-only home folder):
     the run refuses, since it could not tell whether another one acts.
 
-    `path` is the lock file when it is there but cannot be opened (left
-    read-only): the home folder is fine then, and that file is named."""
+    `path` is the lock file when it is there but opening it is refused (left
+    read-only): the home folder is fine then, and that file is named. Other
+    errors (too many open files, a disk error) keep the general advice."""
 
     def __init__(self, exc: OSError, path: Path | None = None):
         why = exc.strerror or type(exc).__name__
@@ -97,7 +98,8 @@ def acting() -> Iterator[None]:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     except OSError as exc:
-        raise LockUnavailable(exc, path if os.path.lexists(path) else None) from None
+        refused = isinstance(exc, (PermissionError, IsADirectoryError)) and os.path.lexists(path)
+        raise LockUnavailable(exc, path if refused else None) from None
     try:
         if not _try_lock(fd):
             raise AgentActing()
