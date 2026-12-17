@@ -149,7 +149,7 @@ impl Host {
     }
 
     fn send_state(&mut self) {
-        self.post(HostMsg::State(self.state.clone()));
+        self.post(HostMsg::State(Box::new(self.state.clone())));
     }
 
     pub fn set_target(&mut self, target: Option<Target>) {

@@ -210,7 +210,7 @@ fn icon(size: i32) -> HICON {
     unsafe {
         LoadImageW(
             Some(instance()),
-            PCWSTR(1 as *const u16),
+            PCWSTR(std::ptr::without_provenance(1)), // MAKEINTRESOURCEW(1)
             IMAGE_ICON,
             size,
             size,
@@ -487,7 +487,7 @@ pub fn run() -> i32 {
 
     let local = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir());
+        .unwrap_or_else(std::env::temp_dir);
     let data_dir = local.join("Freefall");
     let install_dir = std::env::current_exe()
         .ok()

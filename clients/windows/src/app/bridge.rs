@@ -168,7 +168,7 @@ impl Default for State {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum HostMsg {
-    State(State),
+    State(Box<State>),
     Focus {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn host_messages_serialise_as_the_contract_says() {
-        let state = HostMsg::State(State::default()).to_json();
+        let state = HostMsg::State(Box::default()).to_json();
         let v: serde_json::Value = serde_json::from_str(&state).unwrap();
         assert_eq!(v["type"], "state");
         assert_eq!(v["brain"], "starting");
