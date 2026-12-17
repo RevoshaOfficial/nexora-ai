@@ -24,7 +24,8 @@ static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
 static LOST: AtomicBool = AtomicBool::new(false);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
-fn now() -> f64 {
+/// Seconds on the monitor's clock (the time base of its events).
+pub fn now() -> f64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 

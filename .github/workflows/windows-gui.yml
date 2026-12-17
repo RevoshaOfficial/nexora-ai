@@ -1,0 +1,107 @@
+# The Windows app (Freefall.exe) on the windows-gui branch: fmt, clippy, the
+# client tests, both builds, cargo-deny, then the app on the runner's desktop
+# against the offline demo brain, with screenshots as an artifact.
+# Read-only token, no secrets, actions pinned by commit. Logs and screenshots
+# are public: the demo brain only, no keys.
+name: Windows app
+
+on:
+  push:
+    branches: [windows-gui]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-gui-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: cargo-deny (advisories, licenses, crates.io only)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          scripts/ci/tools.sh cargo-deny
+          RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" .tools/bin/cargo-deny --manifest-path clients/Cargo.toml --locked check
+
+  app:
+    name: windows-app
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            clients/target
+          key: windows-gui-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('clients/Cargo.lock') }}
+          restore-keys: windows-gui-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-
+      - name: Rust toolchain (pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+          rustup target add x86_64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
+      - name: cargo fmt --check
+        run: rustup run "$RUST_TOOLCHAIN" cargo fmt --manifest-path clients/Cargo.toml --all -- --check
+      - name: Brain for the tests (editable install)
+        run: python -m pip install --disable-pip-version-check -e ".[dev]"
+      - name: Clippy (warnings are errors), debug and release
+        run: |
+          rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
+          rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin Freefall --release -- -D warnings
+      - name: Client tests
+        run: |
+          FREEFALL_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          export FREEFALL_PYTHON
+          rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml
+      - name: Build Freefall.exe (debug with the test hook, release without)
+        run: |
+          rustup run "$RUST_TOOLCHAIN" cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin Freefall
+          rustup run "$RUST_TOOLCHAIN" cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin Freefall --release
+          ls -l clients/target/debug/Freefall.exe clients/target/release/Freefall.exe
+      - name: The release build has no test hook and is a GUI program
+        shell: pwsh
+        run: |
+          $exe = "clients/target/release/Freefall.exe"
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          if ($text.Contains("FREEFALL_APP_TEST_DIR")) { throw "release build carries the test hook" }
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          $sub = [BitConverter]::ToUInt16($bytes, $pe + 24 + 68)
+          if ($sub -ne 2) { throw "subsystem $sub, expected 2 (Windows GUI)" }
+          "release: GUI subsystem, no test hook"
+      - name: Freefall.exe on the runner's desktop (offline demo brain)
+        run: python clients/windows/tests/gui/onscreen.py --exe clients/target/debug/Freefall.exe --shots shots
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: windows-app-shots
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 7

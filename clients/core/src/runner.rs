@@ -436,9 +436,14 @@ mod tests {
         );
         send(ev::SAY, json!({"text": "Done."}));
         send(ev::ERROR, json!({"code": "x", "message": "y"}));
-        send(ev::TASK_UPDATED, json!({"task_id": 1, "state": "done", "title": "Test"}));
+        send(
+            ev::TASK_UPDATED,
+            json!({"task_id": 1, "state": "done", "title": "Test"}),
+        );
         let mut got = Vec::new();
-        let outcome = wait_for_task(&mut c, Duration::from_secs(5), Instant::now().elapsed_fn(), &mut |e| got.push(e));
+        let outcome = wait_for_task(&mut c, Duration::from_secs(5), Instant::now().elapsed_fn(), &mut |e| {
+            got.push(e)
+        });
         assert_eq!(outcome, Ok(()));
         let commands = got.iter().position(|e| matches!(e, RunEvent::Commands(_))).unwrap();
         assert_eq!(got[0], RunEvent::Label("Thinking".into()));
@@ -480,7 +485,13 @@ mod tests {
         let (backends, _h) = fakes::backends(None);
         let mut c = Client::new(ClientConfig::new("test"), transport, backends);
         brain
-            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &json!({"session": "s_1", "brain": "t"})))
+            .send_text(encode(
+                ev::SESSION_CREATED,
+                Some("s_1"),
+                0.0,
+                1,
+                &json!({"session": "s_1", "brain": "t"}),
+            ))
             .unwrap();
         c.start(Duration::from_secs(1)).unwrap();
         let esc = |t| UserEvent {
@@ -491,7 +502,9 @@ mod tests {
         let mut pending = vec![esc(1.0), esc(1.1)];
         c.set_user_monitor(Box::new(move || std::mem::take(&mut pending)));
         let mut got = Vec::new();
-        let outcome = wait_for_task(&mut c, Duration::from_secs(5), Instant::now().elapsed_fn(), &mut |e| got.push(e));
+        let outcome = wait_for_task(&mut c, Duration::from_secs(5), Instant::now().elapsed_fn(), &mut |e| {
+            got.push(e)
+        });
         assert_eq!(outcome, Ok(()));
         assert_eq!(got, [RunEvent::Stopped]);
     }

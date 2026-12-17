@@ -49,6 +49,12 @@ pub fn pumped(get_message: i32) -> Pumped {
 /// When the hook thread dies, Esc twice can no longer be seen: the session
 /// stops as if the user pressed it (fail-safe), and the run ends.
 pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
+    esc_twice(t)
+}
+
+/// Esc pressed twice, as the user's own keys (not tagged): the app's Stop
+/// button feeds these to the session, so it stops exactly as Esc twice does.
+pub fn esc_twice(t: f64) -> [UserEvent; 2] {
     let esc = |t| UserEvent {
         kind: UserEventKind::KeyDown { escape: true },
         tag: 0,
