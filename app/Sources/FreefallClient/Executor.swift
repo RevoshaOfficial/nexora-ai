@@ -946,6 +946,16 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
+        // An already-running app with an existing window can be activated
+        // without another LaunchServices request. A hidden or windowless app
+        // still needs the normal reopen event.
+        if assistantFirefox, mode == .drive, case .app(let path) = target,
+           let pid = runningPID(path), let app = NSRunningApplication(processIdentifier: pid),
+           app.bundleURL?.path == path, !app.isHidden, !app.isTerminated, app.isFinishedLaunching,
+           Self.focusedWindow(app) != nil, app.isActive || app.activate(options: []) {
+            return ExecOutcome(ok: true, via: "activate", postedAt: t,
+                               observed: ["open": "app", "opened_app": app.localizedName ?? name])
+        }
         if let err = performOpen(target, mode == .drive) { return fail(err) }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open

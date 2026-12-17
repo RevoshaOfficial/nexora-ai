@@ -1215,3 +1215,50 @@ def test_wire_focus_and_clear(router, monkeypatch):
             await s.start("clear context", user=True)
             assert not s.browser_history.actions
     asyncio.run(asyncio.wait_for(go(), 6))
+
+
+def test_local_player_transport(router, library, monkeypatch):
+    from unittest.mock import Mock
+    from freefall.server import session
+
+    router.folders["music"] = str(library)
+    first = library / "Band - Boys Don't Cry (Lyrics).mp3"
+    second = library / "Shakira - Waka Waka (This Time for Africa).mp3"
+    first.touch()
+    second.touch()
+    mpv = library / ".nix-profile/bin/mpv"
+    mpv.parent.mkdir(parents=True)
+    mpv.touch()
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(session.Path, "home", lambda: library)
+    proc = Mock()
+    proc.poll.return_value = None
+    launch = Mock(return_value=proc)
+    monkeypatch.setattr(session.subprocess, "Popen", launch)
+    router.classify = AsyncMock(side_effect=AssertionError)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.update(["assistant.player", "assistant.browser"])
+            for spoken, expected in [("play Waka Waka", second), ("next song", first), ("previous track", second)]:
+                await s.start(spoken, user=True)
+                assert await s.job
+                assert launch.call_args.args[0][-2:] == ["--", str(expected)]
+                assert "Playing" in (await until(ws, "live.transcript"))["text"]
+            await s.start("pause", user=True)
+            proc.send_signal.assert_called_with(session.signal.SIGSTOP)
+            await s.start("resume", user=True)
+            proc.send_signal.assert_called_with(session.signal.SIGCONT)
+            await s.stop()
+            assert s.music_file is None and proc.terminate.called
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_metrics_are_numeric_only(library):
+    from freefall.assistant.metrics import report
+    path = library / "timings.jsonl"
+    path.write_text("bad line\n" + "".join(json.dumps(dict(route="Native", ack_ms=i, outcome="done",
+                                                           secret="do not expose")) + "\n" for i in range(1, 21)))
+    summary = report(path)
+    assert "10.50" in summary and "19.00" in summary and "20/20" in summary
+    assert "expose" not in summary

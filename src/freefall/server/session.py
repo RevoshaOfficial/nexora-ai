@@ -347,6 +347,7 @@ class Session:
         self.downloads = {}
         self.browser_history = desktop.History()
         self.music_process = None
+        self.music_file = None
         self.music_paused = False
         self.youtube_until = 0.0
         self.planning = None  # the Brain of the running task, for draw.event feedback
@@ -1098,6 +1099,7 @@ class Session:
 
     def stop_music(self):
         process, self.music_process = self.music_process, None
+        self.music_file = None
         if process and process.poll() is None:
             with suppress(ProcessLookupError):
                 process.terminate()
@@ -1105,7 +1107,7 @@ class Session:
                     process.send_signal(signal.SIGCONT)
         self.music_paused = False
 
-    async def parallel_song(self, router, text):
+    async def parallel_song(self, router, text, selected=None):
         # No second desktop task, shared input queue or screen change. Only the
         # local owner can play a resolved song while their Spark planner runs.
         brain = self.planning
@@ -1114,7 +1116,7 @@ class Session:
                 or self.guard_tripped() or self.frames_held or self.status == "Waiting for you"
                 or not text.isprintable()):
             return False
-        action = router.shortcut(text) or router.bare_song(text)
+        action = selected or router.shortcut(text) or router.bare_song(text)
         if not action or action.kind != "song":
             return False
         file = Path(action.text)
@@ -1133,6 +1135,17 @@ class Session:
                 or self.status == "Waiting for you" or self.mode not in ("drive", "background")
                 or self.target_app or brain.gate.ordered_verdict(command, decision).action != "allow"):
             return False
+        if not self.play_file(file):
+            return False
+        router.record("Native", parallel_audio=True)
+        await self.assistant_notice("Started mpv · " + router.target(action)[:40])
+        return True
+
+    def play_file(self, file):
+        """After the safety gate, prefer audio-only mpv without changing desktop focus."""
+        player = Path.home() / ".nix-profile/bin/mpv"
+        if not player.is_file() or not file.is_file() or file.is_symlink() or file.name.startswith("."):
+            return False
         self.stop_music()
         try:
             self.music_process = subprocess.Popen(
@@ -1142,14 +1155,14 @@ class Session:
             )
         except OSError:
             return False
-        router.record("Native", parallel_audio=True)
-        await self.assistant_notice("Started mpv · " + router.target(action)[:40])
+        self.music_file = file
         return True
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
+        selected_song = None
         router = assistant.current(self.cfg, self.platform) if user and key is None and provider is None else None
         if router:
             text = router.strip(text)
@@ -1170,12 +1183,27 @@ class Session:
                     router.record("Voice", feedback="thanks")
                     await self.assistant_notice("You’re welcome")
                     return
+                if (self.music_file and self.music_process and self.music_process.poll() is None
+                        and (mode or self.mode) in ("drive", "background") and not self.target_app
+                        and not self.guard_tripped() and not self.frames_held
+                        and (skip := re.fullmatch(r"(next|skip|previous)(?: song| track)[.!?]*", text, re.I))):
+                    path = assistant.music.neighbour(router, self.music_file, skip[1].lower() == "previous")
+                    if not path:
+                        await self.assistant_notice("No other local track available")
+                        return
+                    # Never send a filename back through the language parser.
+                    selected_song = instant.Intent("song", text=str(path))
                 if (self.music_process and self.music_process.poll() is None
                         and (mode or self.mode) in ("drive", "background") and not self.target_app
                         and not self.guard_tripped() and not self.frames_held
-                        and (match := re.fullmatch(r"(pause|resume)(?: (?:the )?(?:music|song|playback|it))?[.!?]*", text, re.I))):
+                        and (match := re.fullmatch(r"(pause|resume|play)(?: (?:the )?(?:music|song|playback|it))?[.!?]*", text, re.I))):
                     self.music_paused = match[1].lower() == "pause"
-                    self.music_process.send_signal(signal.SIGSTOP if self.music_paused else signal.SIGCONT)
+                    try:
+                        self.music_process.send_signal(signal.SIGSTOP if self.music_paused else signal.SIGCONT)
+                    except ProcessLookupError:
+                        self.stop_music()
+                        await self.assistant_notice("Track finished")
+                        return
                     await self.assistant_notice("Music paused" if self.music_paused else "Music resumed")
                     return
                 pending = self.youtube_until > time.monotonic()
@@ -1206,7 +1234,7 @@ class Session:
                     text = "play on YouTube " + re.sub(r"^play\s+", "", text, flags=re.I)
                 await self.choices.clear()
                 if self.turn_busy() and self.job and not self.job.done() and not self.stopping:
-                    if (mode is None or mode == self.mode) and await self.parallel_song(router, text):
+                    if (mode is None or mode == self.mode) and await self.parallel_song(router, text, selected_song):
                         return
                     if self.choices.queued:
                         await self.assistant_notice("Already queued · Chat, stop cancels both")
@@ -1264,10 +1292,13 @@ class Session:
                 if (mode or self.mode) != self.mode or self.mode not in ("drive", "background"):
                     self.browser_history.actions.clear()
                 recent = self.browser_history.last(time.monotonic(), bundle)
-                intent, route, text = await router.route(
-                    text, contextual=contextual, recent=recent, editing=editing,
-                    table=table, local_ready=not self.health or self.health.ready("local"), **context
-                )
+                if selected_song:
+                    intent, route = selected_song, "Native"
+                else:
+                    intent, route, text = await router.route(
+                        text, contextual=contextual, recent=recent, editing=editing,
+                        table=table, local_ready=not self.health or self.health.ready("local"), **context
+                    )
                 if intent and intent.kind == "clarify":
                     await self.assistant_notice(intent.text)
                     return
@@ -1575,6 +1606,9 @@ class Session:
                     lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 if route:
                     b.assistant_router = assistant.current(self.cfg, self.platform)
+                    if (b.assistant_router and "assistant.player" in self.capabilities and self.owner
+                            and not self.local and not self.private_capture and not self.target_app):
+                        b.executor.audio_files = {step.text for step in intent.steps or (intent,) if step.kind == "song"}
                 for step in intent.steps or (intent,):
                     if step.kind == "browser":
                         b.executor.browser_bundle = step.text
@@ -1654,6 +1688,8 @@ class Session:
                 if status == "done" and self.mode in ("drive", "background") and intent.kind == "press":
                     await self.assistant_notice({"volumedown": "Volume down", "volumeup": "Volume up"}.get(
                         "+".join(intent.keys), "Shortcut sent"))
+                elif status == "done" and intent.kind == "song" and self.music_file == Path(intent.text) and self.mode in ("drive", "background"):
+                    await self.assistant_notice("Playing · " + router.target(intent))
                 elif status == "done" and self.mode in ("drive", "background") and (target := router.target(intent)):
                     await self.assistant_notice(
                         ({"window": "Done · ", "media": "Done · ", "edit": "Done · ", "browser": "Done · ", "pause_media": "Paused ", "close_window": "Closed ", "close_claude": "Closed ", "song": "Opened song · ", "sequence": "Done · "}.get(intent.kind, "Opened ") + target) + (" in the background" if self.mode == "background" else "")

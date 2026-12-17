@@ -335,6 +335,12 @@ class WireSink(Executor):
             # A hold can arrive during the gate, confirmation or label. Even
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
+        if (cmd.verb == "open" and cmd.args["text"] in getattr(self, "audio_files", ())
+                and s.mode in ("drive", "background") and not s.target_app and not s.private_capture
+                and s.owner and not s.local and not s.guard_tripped() and not s.frames_held):
+            from pathlib import Path
+            if s.play_file(Path(cmd.args["text"])):
+                return ExecResult(cmd, posted_t=s.clock.now())
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:

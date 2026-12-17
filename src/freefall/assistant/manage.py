@@ -297,6 +297,9 @@ def main(args):
             print("Speech detection:", "Silero" if SILERO.is_file() else "Energy")
             print("Yo Chat:", "installed" if (ROOT / "models/wake/tokens.txt").exists() else "absent")
             print("qwen3-4b:", "installed" if MODEL.exists() else "absent", "router PID:", running())
+        case ["metrics"]:
+            from .metrics import report
+            print(report(ROOT / "logs/timings.jsonl"))
         case ["validate"]:
             load(ROOT)
             for path, (_, digest) in FILES.items():
@@ -338,7 +341,7 @@ def main(args):
             (ROOT / "versions.json").unlink(missing_ok=True)
         case _:
             raise SystemExit(
-                "Usage: assistant setup|build|app|run|start|stop|status|validate|models list|models remove qwen3-4b|uninstall"
+                "Usage: assistant setup|build|app|run|start|stop|status|metrics|validate|models list|models remove qwen3-4b|uninstall"
             )
 
 

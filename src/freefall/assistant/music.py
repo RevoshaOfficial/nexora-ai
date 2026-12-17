@@ -91,3 +91,18 @@ def matches(folder, title, *, artist=False):
 def lookup(folder, title):
     paths = matches(folder, title)
     return paths[0] if len(paths) == 1 else None
+
+
+def neighbour(router, current, previous):
+    if not router.match_music_files:
+        return None
+    try:
+        root = Path(router.folders["music"]).expanduser()
+        titles, _ = index(root, root.stat().st_mtime_ns)
+        files = sorted({path for paths in titles.values() for path in paths}, key=str.casefold)
+        if len(files) < 2 or str(current) not in files:
+            return None
+        offset = -1 if previous else 1
+        return Path(files[(files.index(str(current)) + offset) % len(files)])
+    except OSError:
+        return None

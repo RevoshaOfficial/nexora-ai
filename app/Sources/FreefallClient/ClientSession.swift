@@ -262,6 +262,7 @@ public final class ClientSession {
         c.append("assistant.youtube")
         c.append("assistant.browser")
         c.append("assistant.edit")
+        c.append("assistant.player")
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -940,7 +941,7 @@ public final class ClientSession {
                     if t.text.hasPrefix("Heard “") {
                         if overlay?.model.voiceCaption == nil { overlay?.model.caption(t.text, stage: "HEARD") }
                     } else {
-                        let done = ["Opened ", "Closed ", "Done ·", "Saved ", "Paused ", "Music paused",
+                        let done = ["Playing · ", "Started mpv · ", "Opened ", "Closed ", "Done ·", "Saved ", "Paused ", "Music paused",
                                     "Music resumed", "Volume ", "Shortcut sent", "You’re welcome"]
                         let stage = done.contains(where: { t.text.hasPrefix($0) }) ? "DONE"
                             : t.text.contains("?") ? "CLARIFY" : "YO CHAT"

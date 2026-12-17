@@ -427,10 +427,25 @@ class Router:
         route = "Native"
         if not intent:
             inference_start = time.monotonic()
-            intent = await self.classify(request, bundle) if local_ready else None
+            # Acknowledged local plans remain available when the engine is offline.
+            if local_ready:
+                intent = await self.classify(request, bundle)
+            elif self.settings["classifier"] and request.isprintable():
+                for scope in (bundle, None):
+                    cached = self.cache.get(self.cache_key(request, scope))
+                    if cached and (cached.kind == "open" or (bundle and scope == bundle)):
+                        intent = cached
+                        self.record("Local", cache_hit=True)
+                        break
             if intent:
                 self.record("Local", inference_ms=round((time.monotonic() - inference_start) * 1000, 2))
             route = "Local" if intent else "Spark"
+            if contextual and not intent and re.fullmatch(
+                r"(?:that|this|it|the other one|which one|play something|open something|the tab|switch tabs|change tabs|go to the tab|do it)[.!?]*",
+                request, re.I,
+            ):
+                intent = instant.Intent("clarify", text="Which app, tab or song do you mean?")
+                route = "Native"
         self.record(route, routing_ms=round((time.monotonic() - started) * 1000, 2))
         return intent, route, request
 
