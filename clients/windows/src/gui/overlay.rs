@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use super::web::WebView;
 use crate::app::bridge::Rect;
@@ -71,7 +71,7 @@ impl Overlay {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(proc),
                 hInstance: instance,
-                lpszClassName: (&class).into(),
+                lpszClassName: PCWSTR(class.as_ptr()),
                 ..Default::default()
             };
             RegisterClassExW(&wc);
