@@ -659,6 +659,9 @@ class Session:
 
     async def listen(self, pcm, early=None, *, handsfree=None, prompt=None):
         assistant.begin_request()
+        voice_status = None
+        initial_job = self.job
+        initial_download = getattr(self,"download_job",None)
         started = time.monotonic()
         router = None
         try:
@@ -724,11 +727,13 @@ class Session:
                 return
             failure = "Speech recognized. Task did not start."
             if router:
+                voice_status = "handled"
                 router.record("Voice", transcription_ms=round((time.monotonic() - started) * 1000, 2))
             if is_stop(text) or (router and is_stop(router.strip(text))):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
+                voice_status = "stopped"
                 await self.stop()
                 return
             if answer in ("yes", "no"):
@@ -738,6 +743,7 @@ class Session:
                 await self.assistant_notice("Please say just yes or no" if self.voice_prompt() else "Check the app")
                 return
             if router and self.turn_busy() and not (self.owner and self.job and not self.job.done()):
+                voice_status = "busy"
                 router.record("Voice", busy=True)
                 await self.assistant_notice(
                     "Previous task still running. Say “Chat, stop” or press Esc twice, then retry."
@@ -755,8 +761,6 @@ class Session:
                 if self.owner and router.settings.get("timings") and os.getenv("FREEFALL_ASSISTANT_SPARK") == "1":
                     with suppress(Exception):  # a failed observer cannot block a voice command
                         shadow100.observe(text, pcm, started, handsfree is not None)
-                caption = wake.caption_text(text)
-                await self.emit("assistant.caption", heard=caption)
                 if caption == text and re.match(r"^(?:open|launch|switch to) [\w .'-]{1,48}$", clean, re.I):
                     await self.assistant_notice(f"Heard “{text[:70]}”")
                 if not self.turn_busy():
@@ -795,16 +799,34 @@ class Session:
         except LocalSpeechError as exc:
             await self.audio_error(_fit(str(exc), "Speech model not ready. See Settings."), exc.detail)
         except MissingKey as exc:
+            if voice_status:
+                voice_status = "error"
             # Speech was recognized; the model has no key. Same code and words
             # as a typed request, so the app can send the user to Settings.
             self.last_error = str(exc)
             await self.emit("error", code="missing_key", message=str(exc))
         except Exception as exc:
+            if voice_status:
+                voice_status = "error"
             await self.audio_error(
                 failure or _transcription_error(self.cfg.stt, exc), f"{type(exc).__name__}: {exc}"[:300]
             )
 
         finally:
+            if router and voice_status and not assistant.terminal.get():
+                def settle(task):
+                    if assistant.terminal.get():
+                        return
+                    state = "stopped" if task.cancelled() else "error" if task.exception() else "handled"
+                    router.record("Voice", outcome=state)
+                if self.job is not None and self.job is not initial_job:
+                    self.job.add_done_callback(settle)
+                elif getattr(self,"download_job",None) is not initial_download and self.download_job:
+                    self.download_job.add_done_callback(settle)
+                else:
+                    if sys.exc_info()[0] is not None:
+                        voice_status = "stopped"
+                    router.record("Voice", outcome=voice_status)
             if handsfree and self.handsfree.window and self.handsfree.window.first:
                 self.handsfree.window.reset()
                 await self.handsfree.report()
@@ -1257,6 +1279,10 @@ class Session:
                 await self.stop()
                 return
             if self.owner:
+                if re.fullmatch(r"(?:turn off|disable|stop) hands[ -]?free(?: mode)?[.!?]*", text, re.I):
+                    await self.handsfree.disable()
+                    await self.assistant_notice("Hands-free off")
+                    return
                 if re.fullmatch(r"(?:clear|forget) (?:the |our )?(?:recent )?(?:context|conversation)[.!?]*", text, re.I):
                     self.browser_history.actions.clear()
                     self._history.clear()
@@ -1384,12 +1410,15 @@ class Session:
                 else:
                     intent, route, text = await router.route(
                         text, contextual=contextual, recent=recent, editing=editing,
+                        controls_enabled="assistant.localControls" in self.capabilities,
                         table=table, local_ready=not self.health or self.health.ready("local"), **context
                     )
                 if intent and intent.kind == "clarify":
+                    router.record(route, outcome="clarify")
                     await self.assistant_notice(intent.text)
                     return
                 if self.owner and (candidate := control.suggestion(router, intent)) is not None:
+                    router.record("Native", outcome="clarify")
                     if candidate:
                         await self.choices.offer("Open", f"Open {candidate}?", candidate, router)
                     else:
@@ -1633,10 +1662,14 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "video_unavailable": "YouTube playback could not be verified. Check the tab or choose a video",
+        "video_ambiguous": "Several videos match. Please specify the artist or version",
+        "focus_changed": "the active window changed",
         "find_unavailable": "the browser find field was not focused",
         "edit_changed": "the active app or text field changed",
         "browser_changed": "bring the intended browser to the front and try again",
         "volume_unavailable": "this audio output does not support volume changes",
+        "window_ambiguous": "several windows match. Focus the intended window first",
         "window_unavailable": "window changed or is unavailable",
         "pause_unavailable": "bring the playing video or music app forward",
         "claude_window_unavailable": "no accessible Claude window to close",
@@ -1693,6 +1726,24 @@ class Session:
                     lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 if route:
                     b.assistant_router = assistant.current(self.cfg, self.platform)
+                if intent.operation:
+                    if (not route or not self.owner or self.target_app or self.private_capture or self.local
+                            or "assistant.localControls" not in self.capabilities or self.guard_tripped()):
+                        raise instant.InstantError("Local controls require the connected Mac.")
+                    if intent.kind == "youtube" and intent.operation == "play" and "/results?" in intent.text:
+                        original_front = self.state.get("frontmost_bundle")
+                        video = await assistant.controls.lookup(intent.query)
+                        if self.guard_tripped() or self.stopping or self.state.get("frontmost_bundle") != original_front:
+                            raise instant.InstantError("Focus changed. Repeat the playback request.")
+                        if video == "ambiguous":
+                            raise instant.InstantError("Several YouTube matches. Say the artist or version.")
+                        if video:
+                            intent = replace(intent, text="https://www.youtube.com/watch?v="+video)
+                            lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                    b.gate.local_control = b.executor.local_control = intent
+                    if intent.kind == "named_window" and intent.operation == "close":
+                        b.gate.window_action = b.executor.window_action = "app:"+intent.text
+                if route:
                     if (b.assistant_router and "assistant.player" in self.capabilities and self.owner
                             and not self.local and not self.private_capture and not self.target_app):
                         b.executor.audio_files = {step.text for step in intent.steps or (intent,) if step.kind == "song"}
@@ -1718,6 +1769,7 @@ class Session:
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
+                status = "error" if failed else "stopped"
                 self.stopped.add(t.id)
                 why = (
                     failed[0].extra.get("error")
@@ -1730,6 +1782,8 @@ class Session:
                         else "stopped"
                     )
                 )
+                if why in ("video_ambiguous","window_ambiguous"):
+                    status = "clarify"
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
@@ -1739,6 +1793,7 @@ class Session:
             self.tasks.note(str(exc), t.id)
             await self.emit("error", code=acting_code(exc), message=str(exc))
         except instant.InstantError as exc:
+            status = "clarify" if str(exc).startswith("Several YouTube") else "error"
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
             await self.emit("error", code="instant", message=str(exc))
@@ -1757,6 +1812,8 @@ class Session:
         finally:
             if route and (router := assistant.current(self.cfg, self.platform)):
                 router.record(route, outcome=status, action=intent.kind,
+                              verified=bool(status=="done" and intent.operation and self.mode in ("drive","background")
+                                            and b and getattr(b.executor,"verified_control",False)),
                               reason=None if status == "done" else "dispatch_incomplete")
                 if b:
                     router.timings(route, b.timings)
@@ -1772,7 +1829,10 @@ class Session:
                         and b.timings
                         and b.timings[-1].dispatched_t,
                     )
-                if status == "done" and self.mode in ("drive", "background") and intent.kind == "press":
+                if status == "done" and intent.operation and self.mode in ("drive", "background"):
+                    await self.assistant_notice(("Done · " if b and getattr(b.executor,"verified_control",False) else "Requested · ") + ("YouTube playback" if intent.operation=="play"
+                                                              else router.target(intent) or intent.operation))
+                elif status == "done" and self.mode in ("drive", "background") and intent.kind == "press":
                     await self.assistant_notice({"volumedown": "Volume down", "volumeup": "Volume up"}.get(
                         "+".join(intent.keys), "Shortcut sent"))
                 elif status == "done" and intent.kind == "song" and self.music_file == Path(intent.text) and self.mode in ("drive", "background"):

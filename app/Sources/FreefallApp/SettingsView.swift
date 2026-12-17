@@ -325,6 +325,12 @@ struct SettingsView: View {
     var shortcuts: some View {
         Form {
             Section(header: FormHeader("Keys")) {
+                if state.usesSpark {
+                    LabeledContent("Toggle hands-free") {
+                        ShortcutRecorder(current: state.wakeShortcut, others: [state.companion.talk, state.companion.stop, state.companion.open],
+                                         clearable: true) { state.wakeShortcut = $0 }
+                    }
+                }
                 LabeledContent("Push to talk (hold)") {
                     ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
                                      clearable: false) { s in

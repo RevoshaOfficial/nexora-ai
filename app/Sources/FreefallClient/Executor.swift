@@ -703,6 +703,13 @@ public final class Executor {
         return ExecOutcome(ok: true, via: "core-audio", postedAt: clock.now())
     }
 
+    typealias WindowReference = (app: NSRunningApplication, window: AXNode, until: Double)
+    private let recentLock = NSLock()
+    private var lastReference: WindowReference?
+    var recentControl: WindowReference? {
+        get { recentLock.withLock { lastReference } }
+        set { recentLock.withLock { lastReference = newValue } }
+    }
     static func windowApp(_ action: String) -> NSRunningApplication? {
         if action == "kitty" { return Apps.find("net.kovidgoyal.kitty") }
         guard let app = Apps.frontmost, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
@@ -716,7 +723,7 @@ public final class Executor {
 
     // On the serial input queue, pin keys to the expected app for this
     // command only. Drive also rechecks its process before each key event.
-    func browserAction(_ bundle: String, command: Command, editing: Bool = false) -> ExecOutcome {
+    func browserAction(_ bundle: String, command: Command, editing: Bool = false, findNavigation: Bool = false) -> ExecOutcome {
         let failure = ExecOutcome(ok: false, error: editing ? "edit_changed" : "browser_changed", via: "none")
         let browser = ["org.mozilla.firefox", "com.apple.Safari", "com.google.Chrome",
                        "com.brave.Browser", "com.microsoft.edgemac"].contains(bundle)
@@ -728,7 +735,7 @@ public final class Executor {
             guard browser || editor, ["cmd+c", "cmd+a", "cmd+z", "cmd+shift+z", "cmd+f", "cmd+v"].contains(chord)
             else { return failure }
         } else {
-            guard browser, ["home", "end", "pageup", "pagedown", "cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab", "cmd+[", "cmd+]",
+            guard browser, (findNavigation && ["cmd+g", "cmd+shift+g", "escape"].contains(chord)) || ["home", "end", "pageup", "pagedown", "cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab", "cmd+[", "cmd+]",
                             "cmd+r", "cmd+f", "cmd+l", "cmd+=", "cmd+-", "cmd+0"].contains(chord)
             else { return failure }
         }

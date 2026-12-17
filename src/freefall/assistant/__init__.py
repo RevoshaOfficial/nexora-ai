@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import uuid
 from urllib.parse import quote_plus
-from . import context as desktop, music
+from . import context as desktop, music, controls
 from contextvars import ContextVar
 from collections import OrderedDict
 import json
@@ -22,11 +22,13 @@ from .. import instant
 from ..commands import element_name
 from ..platforms import resolve_platform
 
+terminal = ContextVar("assistant_terminal", default=None)
 request_id = ContextVar("assistant_request", default=None)
 
 
 def begin_request():
     request_id.set(uuid.uuid4().hex)
+    terminal.set(set())
 
 
 SOURCE = Path(__file__).resolve().parents[2]
@@ -66,6 +68,12 @@ class Router:
     cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
 
     def target(self, intent):
+        if intent.kind == "browser_find":
+            return "Find on page"
+        if intent.kind in ("named_window", "player"):
+            return intent.operation.replace("unfull", "exit full screen")
+        if intent.operation == "activate":
+            return intent.text
         if intent.kind == "song":
             return next((key.title() for key, path in self.songs.items() if path == intent.text), music.caption(intent.text))
         if intent.kind == "find_text":
@@ -144,6 +152,8 @@ class Router:
         return request
 
     def record(self, route, **values):
+        if "outcome" in values and "event" not in values and terminal.get() is not None:
+            terminal.get().add("recorded")
         if not self.settings["timings"]:
             return
         try:
@@ -246,6 +256,7 @@ class Router:
                 asyncio.timeout(min(0.8, self.settings["timeout_seconds"])),
                 httpx.AsyncClient(trust_env=False, follow_redirects=False) as client,
             ):
+                self.record("Local", event="qwen_attempt")
                 res = await client.post(f"http://127.0.0.1:{PORT}/v1/chat/completions", json=payload)
                 res.raise_for_status()
                 data = json.loads(res.json()["choices"][0]["message"]["content"])
@@ -341,12 +352,16 @@ class Router:
                 return instant.Intent("sequence", steps=steps)
         return None
 
-    async def route(self, text, *, table=None, local_ready=True, contextual=False, recent=None, editing=None, **context):
+    async def route(self, text, *, table=None, local_ready=True, contextual=False, controls_enabled=False, recent=None, editing=None, **context):
         started = time.monotonic()
         request = self.expand(text)
         bundle = desktop.browser(context.get("app")) if contextual else None
         action = None
-        if contextual and request.isprintable():
+        if controls_enabled and contextual and request.isprintable():
+            await controls.warm_catalog()
+            original = text if norm(text) not in self.phrases and re.search(r"\bswitch to ",text,re.I) else request
+            action = controls.match(self, original, bundle, editing[0] if editing else bundle)
+        if contextual and not action and request.isprintable():
             if editing:
                 action = desktop.scoped_action(request, *editing)
             action = action or desktop.match(request, bundle, recent)

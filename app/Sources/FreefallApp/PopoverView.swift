@@ -28,6 +28,14 @@ struct PopoverView: View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.vertical, 9)
                 .background(P.titleBar).padding(.bottom, 10)
+            if state.usesSpark {
+                VStack(alignment: .leading, spacing: 3) {
+                Toggle("\(state.assistantPrefs.phrase) · Hands-free", isOn: Binding(get: { state.wakeToken != nil }, set: { state.setHandsFree($0) }))
+                    .toggleStyle(.switch).controlSize(.small)
+                    .disabled(state.wakeToken == nil && (state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
+                Text(wakeHint).font(T.callout).foregroundStyle(P.ink2)
+                }.padding(.horizontal, 14).padding(.bottom, 8)
+            }
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
@@ -282,10 +290,6 @@ struct PopoverView: View {
                         Button("Cancel") { state.session?.chooseAssistant("Cancel", id: id) }
                     }
                 }
-                Toggle("\(state.assistantPrefs.phrase) · Hands-free", isOn: Binding(get: { state.wakeToken != nil }, set: { state.setHandsFree($0) }))
-                    .toggleStyle(.switch).controlSize(.small)
-                    .disabled(state.wakeToken == nil && (state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
-                Text(wakeHint).font(T.callout).foregroundStyle(P.ink2)
                 if state.preferenceError { Text("Check local/config/voice.json").foregroundStyle(P.holdDeep) }
                 if state.label == .working && !state.assistantDetail.isEmpty {
                     Text(state.assistantDetail).font(T.label)
