@@ -858,3 +858,89 @@ def test_pause_and_volume_use_native_controls(router, monkeypatch):
             await s.job
 
     asyncio.run(asyncio.wait_for(go(), 4))
+
+
+@pytest.mark.parametrize("phrase,fmt", [
+    ("Download this song", "mp3"), ("Download this audio", "mp3"),
+    ("Download this video", "mp4"), ("Save this video!", "mp4"),
+    ("Download this as MP3", "mp3"), ("Download this as MP4", "mp4"),
+    ("save the video as an MP3", "mp3"), ("download this song as MP 4.", "mp4"),
+    ("download video https://youtu.be/B402rKl4bUg", "mp4"),
+])
+def test_download_formats(phrase, fmt):
+    from freefall.assistant import download
+    match = download.REQUEST.fullmatch(phrase)
+    assert match and download.requested_format(match) == fmt
+
+
+def test_video_and_audio_downloads_are_independent(router, monkeypatch):
+    from freefall.assistant import download
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    root = assistant.ROOT
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(Path, "home", lambda: root)
+    monkeypatch.setattr(router, "classify", AsyncMock(side_effect=AssertionError("Unexpected Qwen call")))
+    router.folders["music"] = str(root)
+    binary = root / ".local/bin/yt-dlp"
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o700)
+    video = "B402rKl4bUg"
+    link = f"https://www.youtube.com/watch?v={video}"
+    formats = []
+    waiting = asyncio.Event()
+    killed = Mock()
+    monkeypatch.setattr(download.os, "killpg", killed)
+
+    async def launch(*args, **opts):
+        fmt = args[args.index("-t") + 1]
+        formats.append(fmt)
+        assert args[-1] == link and "--no-playlist" in args
+        (Path(opts["cwd"]) / f"Song [{video}].{fmt}").write_bytes(b"media")
+        if len(formats) == 4:
+            async def wait():
+                if not killed.called:
+                    waiting.set()
+                    await asyncio.Event().wait()
+                return -9
+            return SimpleNamespace(returncode=None, pid=12345, wait=wait)
+        return SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0))
+
+    async def go():
+        async with client("drive") as (ws, s):
+            monkeypatch.setattr(download.asyncio, "create_subprocess_exec", launch)
+            s.capabilities.add("assistant.youtube")
+            for phrase in ["download this video", "download this song", "save this video"]:
+                await s.start(phrase, user=True)
+                event = await until(ws, "assistant.video.request")
+                await send(ws, "assistant.video.reply", id=event["id"], video=video)
+                await s.download_job
+            assert formats == ["mp4", "mp3"]
+            for fmt in formats:
+                assert (root / f"Song [{video}].{fmt}").read_bytes() == b"media"
+            videos = root / "Videos"
+            videos.mkdir()
+            router.folders["videos"] = str(videos)
+            await s.start(f"download video {link}&list=RDxyz&start_radio=1", user=True)
+            await s.download_job
+            output = videos / f"Song [{video}].mp4"
+            assert output.is_file()
+            output.unlink()
+            await s.start("download https://www.youtube.com/playlist?list=abc", user=True)
+            await s.download_job
+            assert len(formats) == 3
+            await s.start("download video " + link, user=True)
+            await waiting.wait()
+            await s.start("save this video", user=True)
+            assert len(formats) == 4 and not s.download_job.done()
+            await s.start("open Claude", user=True)
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert command["line"] == 'open "Claude"'
+            await ack(ws, command)
+            await s.job
+            await s.stop()
+            assert killed.called and not list(videos.iterdir())
+            assert s.download_job.cancelled()
+
+    asyncio.run(asyncio.wait_for(go(), 6))

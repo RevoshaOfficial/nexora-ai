@@ -344,6 +344,7 @@ class Session:
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.download_job = None
+        self.downloads = {}
         self.music_process = None
         self.music_paused = False
         self.youtube_until = 0.0
@@ -1166,12 +1167,16 @@ class Session:
                 pending = self.youtube_until > time.monotonic()
                 self.youtube_until = 0.0
                 if match := download.REQUEST.fullmatch(text):
-                    if self.download_job and not self.download_job.done():
-                        await self.assistant_notice("A download is already running")
+                    fmt = download.requested_format(match)
+                    if fmt in self.downloads and not self.downloads[fmt].done():
+                        await self.assistant_notice(f"A {fmt.upper()} download is already running")
                     elif (mode and mode != self.mode) or not download.allowed(self):
                         await self.assistant_notice("Download needs Drive or Background with screen sharing")
                     else:
-                        self.download_job = asyncio.create_task(download.run(self, router, match["url"]))
+                        router.record("Native", action="download", format=fmt)
+                        self.download_job = self.downloads[fmt] = asyncio.create_task(
+                            download.run(self, router, match["url"] or match["link"], fmt)
+                        )
                     return
                 if re.fullmatch(r"stop (?:the )?music[.!?]*", text, re.I) and self.music_process:
                     self.stop_music()
@@ -1831,8 +1836,8 @@ class Session:
         self.youtube_until = 0.0
         self.stop_music()
         try:
-            if self.download_job and not self.download_job.done():
-                self.download_job.cancel()
+            for download_task in self.downloads.values():
+                download_task.cancel()
             # Closing a dead socket must never interrupt cancellation.
             with suppress(Exception):
                 await self.handsfree.disable()
@@ -1854,8 +1859,8 @@ class Session:
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
-            if self.download_job:
-                cancelled.append(self.download_job)
+            cancelled.extend(self.downloads.values())
+            self.downloads.clear()
             waits = [asyncio.gather(*cancelled, return_exceptions=True)]
             if tools:
                 # A cancelled Live tool lets go of the turn first, then sends
