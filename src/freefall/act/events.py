@@ -93,6 +93,11 @@ def _clusters(text: str) -> list[str]:
         j = i + 1
         while j < n:
             ch = text[j]
+            # A line break never belongs to a glyph. A ZWJ at the end of a line
+            # would otherwise take the CR with it, leaving the LF to start the
+            # next chunk, which the Windows backend posts as a second Return.
+            if ch in "\r\n":
+                break
             if (
                 ch == _JOINER
                 or ch in _VARIATION

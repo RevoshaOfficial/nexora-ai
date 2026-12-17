@@ -102,3 +102,16 @@ def test_a_crlf_holds_after_a_boundary_moves():
     assert "".join(chunks) == text
     assert all(units(chunk) <= TYPE_CHUNK for chunk in chunks), [units(c) for c in chunks]
     assert sum("\r\n" in chunk for chunk in chunks) == 1, chunks
+
+def test_a_zwj_at_the_end_of_a_line_does_not_take_the_crlf():
+    # A ZWJ joins the character after it, and a line break is not a glyph: taking
+    # the CR with the ZWJ leaves the LF to start the next chunk, which the
+    # Windows backend posts as a second Return.
+    text = "x" * (TYPE_CHUNK - 2) + "\u200d\r\nnext"
+    chunks = type_chunks(text)
+    assert "".join(chunks) == text
+    assert any("\r\n" in chunk for chunk in chunks), chunks
+    for chunk in chunks[:-1]:
+        assert not chunk.endswith("\r"), chunks
+    for chunk in chunks[1:]:
+        assert not chunk.startswith("\n"), chunks
