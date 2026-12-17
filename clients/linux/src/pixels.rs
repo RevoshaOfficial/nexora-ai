@@ -141,7 +141,9 @@ impl Canvas {
             return self;
         }
         let mut k = self.width.div_ceil(max_w).max(1) as usize;
-        while (u64::from(self.width) / k as u64) * (u64::from(self.height) / k as u64) > MAX_FRAME_PIXELS {
+        while (u64::from(self.width) / k as u64) * (u64::from(self.height) / k as u64)
+            > MAX_FRAME_PIXELS
+        {
             k += 1;
         }
         if k == 1 {
