@@ -67,7 +67,7 @@ class Router:
 
     def target(self, intent):
         if intent.kind == "song":
-            return next((key.title() for key, path in self.songs.items() if path == intent.text), Path(intent.text).stem)
+            return next((key.title() for key, path in self.songs.items() if path == intent.text), music.caption(intent.text))
         if intent.kind == "browser":
             return next(name.replace("_", " ") for name, keys in desktop.KEYS.items() if keys == intent.keys)
         if intent.kind == "search":
@@ -227,15 +227,33 @@ class Router:
             pass
         return None
 
+    def songs_for(self, title):
+        if not title.strip() or not title.isprintable() or "/" in title or "\\" in title:
+            return ()
+        if song := self.songs.get(norm(title)):
+            return (song,)
+        if self.match_music_files:
+            return music.matches(self.folders["music"], title)
+        return ()
+
+    def bare_song(self, request):
+        # Bare titles are allowed only as complete, multiword matches. Never
+        # reinterpret dictation, system commands or casual single words.
+        if (not request.isprintable() or len(request) > 120 or len(music.key(request).split()) < 2
+                or re.match(r"(?:type|write|say|click|open|close|press|stop|pause|play|send|search|download|go|switch|scroll|delete|turn|show|find|thank|do not|don't)\b", request, re.I)):
+            return None
+        paths = self.songs_for(request)
+        return instant.Intent("song", text=paths[0]) if len(paths) == 1 else None
+
     def shortcut(self, request):
-        if m := re.fullmatch(r"play\s+(.+?)[.!?]*", request, re.I):
-            if not m[1].strip() or "/" in m[1]:
-                return None
-            song = self.songs.get(norm(m[1]))
-            if not song and self.match_music_files:
-                song = music.lookup(self.folders["music"], m[1])
-            if song:
-                return instant.Intent("song", text=song)
+        if m := music.PLAY.fullmatch(request):
+            paths = self.songs_for(m[1])
+            if len(paths) == 1:
+                return instant.Intent("song", text=paths[0])
+            if m[1].casefold().startswith(("the song ", "the track ")):
+                paths = self.songs_for(m[1].split(" ", 2)[-1])
+                if len(paths) == 1:
+                    return instant.Intent("song", text=paths[0])
         if m := re.fullmatch(r"open (.+?)[.!?]*", request, re.I):
             if not m[1].strip():
                 return None
@@ -290,7 +308,23 @@ class Router:
         request = self.expand(text)
         bundle = desktop.browser(context.get("app")) if contextual else None
         action = desktop.match(request, bundle, recent) if contextual and request.isprintable() else None
-        if request.isprintable() and (action := action or self.voice_action(request)):
+        if not action and request.isprintable():
+            action = self.voice_action(request)
+        if contextual and not action:
+            action = self.bare_song(request)
+            if (not action and self.match_music_files and request.casefold().rstrip(".!") != "play pause"
+                    and (play := music.PLAY.fullmatch(request)) and not re.search(
+                r"\b(?:and then|then|and (?:open|play|send|search|click|download)|on (?:youtube|spotify|apple music)|from (?:youtube|spotify)|this video|the video|this page|on screen)\b",
+                play[1], re.I
+            )):
+                paths = self.songs_for(play[1])
+                if len(paths) > 1:
+                    artists = [Path(path).stem.split(" - ")[0][:32] for path in paths[:2]]
+                    hint = " or ".join(artists) if len(set(artists)) > 1 else "which version"
+                    action = instant.Intent("clarify", text=f"Several matches · {hint}? Say the title and artist.")
+                else:
+                    action = instant.Intent("clarify", text="No MUSIC match · try the title, or say “search YouTube for…”")
+        if action:
             self.record("Native", routing_ms=round((time.monotonic() - started) * 1000, 2))
             return action, "Native", request
         intent = instant.match(request, **context)

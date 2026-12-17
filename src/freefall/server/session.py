@@ -1107,9 +1107,9 @@ class Session:
         if (not brain or getattr(brain, "assistant_router", None) is not router
                 or self.mode not in ("drive", "background") or self.target_app or self.local
                 or self.guard_tripped() or self.frames_held or self.status == "Waiting for you"
-                or not re.match(r"play\s", text, re.I) or not text.isprintable()):
+                or not text.isprintable()):
             return False
-        action = router.shortcut(text)
+        action = router.shortcut(text) or router.bare_song(text)
         if not action or action.kind != "song":
             return False
         file = Path(action.text)

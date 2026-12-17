@@ -1,15 +1,59 @@
-"""Exact title matching. Never interpolate speech into a regex, shell or path."""
+"""Build a bounded, in-memory title index from regular audio files only."""
 from functools import lru_cache
 from pathlib import Path
 import re
 import unicodedata
 
 AUDIO = {".mp3", ".m4a", ".wav", ".flac", ".aac", ".aiff", ".ogg"}
+PLAY = re.compile(
+    r"(?:(?:can|could|would) you )?(?:please )?(?:play|put on|listen to)"
+    r"[\s,:-]+(.+?)(?:,? please)?[.!?,]*", re.I
+)
+VERSION = re.compile(r"\b(instrumental|piano|acoustic|remix|slowed|karaoke|cover|live|sped up|8bit|hardstyle)\b")
+TRAILER = re.compile(
+    r"\s+(?:(?:official |with )?(?:lyrics?(?: video)?|music video|video|audio|visuali[sz]er)|full|hd)$"
+)
 
 
 def key(title):
-    title = unicodedata.normalize("NFKC", title).casefold().replace("’", "'")
-    return " ".join(re.findall(r"[^\W_]+", title.replace("'", "")))
+    folded = unicodedata.normalize("NFKD", title.casefold().replace("’", "'"))
+    folded = "".join(c for c in folded if not unicodedata.combining(c))
+    return " ".join(re.findall(r"[^\W_]+", folded.replace("'", "").replace("&", " and ")))
+
+
+def caption(path):
+    name = re.sub(r"\s*\[[\w-]{11}\]$", "", Path(path).stem)
+    return re.sub(r"\s*[\[(](?:official )?(?:lyrics?|audio|music video|lyric video)[\])]", "", name, flags=re.I)
+
+
+def aliases(stem):
+    """Higher ranks prefer the named version, then a standard recording over a remix."""
+    stem = re.sub(r"\s*\[[\w-]{11}\]$", "", stem).replace("_", " ")
+    artist, *titles = re.split(r"\s+[-–—|｜]\s+", stem, maxsplit=1)
+    raw = titles[0] if titles else artist
+    artist = key(artist) if titles else ""
+    full = key(raw)
+    base = re.split(r"\s*[\[(｜|]|\s+lyrics?\s+", raw, maxsplit=1, flags=re.I)[0]
+    base = TRAILER.sub("", key(base))
+    variant = VERSION.search(full)
+    if variant and variant.start() == 0:
+        variant = None
+    if variant and full.endswith(variant[0]):
+        base = base.removesuffix(" " + variant[0])
+    names = [(full, 3), (base, 1 if variant else 2 if full.endswith(" full") else 3)]
+    if variant:
+        names.append((base + " " + variant[0], 3))
+    for part in re.findall(r"\(([^()]+)\)", raw):
+        subtitle = key(part)
+        if (len(subtitle.split()) >= 3 and not VERSION.search(subtitle)
+                and not re.search(r"\b(official|lyrics?|audio|video|soundtrack|version|from|feat|edit)\b", subtitle)):
+            names.append((subtitle, 1))
+    for title, rank in names:
+        if title:
+            yield title, rank
+            if artist:
+                yield artist + " " + title, rank
+                yield title + " by " + artist, rank
 
 
 @lru_cache(maxsize=4)
@@ -19,18 +63,25 @@ def index(folder, modified):
         if (file.name.startswith(".") or file.suffix.lower() not in AUDIO or file.is_symlink()
                 or not file.is_file() or not file.name.isprintable() or len(str(file)) > 200):
             continue
-        title = re.sub(r"\s*\[[\w-]{11}\]$", "", file.stem)
-        title = re.sub(r"(?i)\s*[\[(]?(?:official\s+)?(?:lyric[s]? video|lyrics?|music video|video|audio|visuali[sz]er)[\])]?\s*$", "", title)
-        parts = re.split(r"\s+[-–—]\s+", title, maxsplit=1)
-        for alias in {key(title), key(parts[-1]), key(" by ".join(reversed(parts)))}:
-            if alias:
-                tracks[alias] = None if alias in tracks else str(file)
-    return tracks
+        for alias, rank in aliases(file.stem):
+            best, paths = tracks.get(alias, (0, set()))
+            if rank > best:
+                tracks[alias] = (rank, {str(file)})
+            elif rank == best:
+                paths.add(str(file))
+    return {name: tuple(sorted(paths)) for name, (_, paths) in tracks.items()}
+
+
+def matches(folder, title):
+    if not title.isprintable() or "/" in title or "\\" in title or len(title) > 200:
+        return ()
+    try:
+        root = Path(folder).expanduser()
+        return index(root, root.stat().st_mtime_ns).get(key(title), ())
+    except OSError:
+        return ()
 
 
 def lookup(folder, title):
-    try:
-        root = Path(folder).expanduser()
-        return index(root, root.stat().st_mtime_ns).get(key(title))
-    except OSError:
-        return None
+    paths = matches(folder, title)
+    return paths[0] if len(paths) == 1 else None

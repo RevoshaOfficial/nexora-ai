@@ -1055,3 +1055,66 @@ def test_parallel_formats_and_failure_captions(router, monkeypatch):
             assert not list(root.glob(".yochat-*")) and not list(root.glob("*.mp4"))
 
     asyncio.run(asyncio.wait_for(go(), 5))
+
+
+@pytest.fixture
+def library():
+    # Keep fixture paths within the 200-character open command limit even
+    # when pytest nests its temporary base in a long worktree path.
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(dir=Path.cwd()) as folder:
+        yield Path(folder)
+
+
+def test_music_versions_and_bare_titles(router, library):
+    from freefall.assistant import music, wake
+    router.folders["music"] = str(library)
+    files = [
+        "Artist - Waka Waka (This Time for Africa) (Official World Cup Song) [pRpeEdMmmQ0].mp3",
+        "waka_waka_piano.mp3", "Band - Boys Don't Cry (Lyrics) [QRtZq39aMas].mp3",
+        "Band - Boys Don't Cry (Instrumental) [O20U69TTUIA].mp3", "Sarà perché ti amo.mp3",
+    ]
+    for filename in files:
+        (library / filename).touch()
+    router.classify = AsyncMock(side_effect=AssertionError("Qwen called"))
+    for text, idx in [
+        ("play Waka Waka", 0), ("play This Time For Africa", 0), ("put on waka waka piano", 1),
+        ("Boys Don’t Cry", 2), ("play boys dont cry by band", 2), ("play boys don't cry instrumental", 3),
+        ("could you play the song Waka Waka please?", 0), ("play Sara Perche Ti Amo", 4),
+    ]:
+        intent, route, _ = asyncio.run(router.route(text, contextual=True))
+        assert route == "Native" and intent.kind == "song" and intent.text == str(library / files[idx])
+    assert wake.interpret(router, "boys don't cry", False) == "command"
+    assert wake.interpret(router, "boys don't cry", True) == "ignore"
+    assert router.voice_action("play Waka Waka on YouTube").text.endswith("v=pRpeEdMmmQ0")
+    assert asyncio.run(router.route("type play Waka Waka", contextual=True))[0].kind == "type"
+    assert music.matches(library, "Waka") == ()
+    (library / "Second - Waka Waka.mp3").touch()
+    music.index.cache_clear()
+    for phrase in ("play Waka Waka", "play an unknown track"):
+        assert asyncio.run(router.route(phrase, contextual=True))[0].kind == "clarify"
+    assert router.shortcut("play Waka Waka by Artist").text.endswith(files[0])
+    assert router.shortcut("play ../Waka Waka") is None
+
+
+def test_library_wire_never_plans(router, monkeypatch, library):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    router.folders["music"] = str(library)
+    song = library / "Band - Boys Don't Cry (Lyrics) [QRtZq39aMas].mp3"
+    song.touch()
+    router.classify = AsyncMock(side_effect=AssertionError)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.browser")
+            for phrase in ("Yo Chat, boys don't cry", "play Boys Don't Cry"):
+                await s.start(phrase, user=True)
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == f'open "{song}"'
+                await ack(ws, cmd)
+                await s.job
+                assert "Boys Don't Cry" in (await until(ws, "live.transcript"))["text"]
+            await s.start("play a missing song", user=True)
+            assert "No MUSIC match" in (await until(ws, "live.transcript"))["text"]
+    asyncio.run(asyncio.wait_for(go(), 5))

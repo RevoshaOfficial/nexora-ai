@@ -13,7 +13,7 @@ import tarfile
 import threading
 import time
 
-from . import ROOT, PORT, load, spark_environment
+from . import ROOT, PORT, load, music, spark_environment
 from .services import WHISPER_SOURCES, launch
 
 ENGINE = ROOT / "engines/llama.cpp"
@@ -161,10 +161,13 @@ def warm():
 
     def worker():
         try:
-            if MODEL.is_file() and SERVER.is_file() and not (ROOT / "disabled").exists():
-                settings = load(ROOT).settings
-                if settings["enabled"] and settings["classifier"]:
-                    start()
+            if (ROOT / "disabled").exists():
+                return
+            router = load(ROOT)
+            if router.settings["enabled"] and router.match_music_files:
+                music.matches(router.folders["music"], "")
+            if router.settings["enabled"] and router.settings["classifier"] and MODEL.is_file() and SERVER.is_file():
+                start()
         except (SystemExit, ValueError, KeyError, TypeError, OSError) as exc:
             print(f"Starting without classifier: {exc}", file=sys.stderr)
 

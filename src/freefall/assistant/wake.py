@@ -17,7 +17,7 @@ from ..audio.utterance import clean_transcript, is_stop
 
 WINDOW = 15
 COMMAND = re.compile(
-    r"(?:(?:can|could|would) you )?(?:please )?(?:open|launch|switch to|bring up|pull up|fire up|take me to|start up|pop open|go|show|click|press|type|scroll|find|search|close|play|download|save|pause|resume|thank you|thanks|toggle|turn|volume|mute|reload|refresh|undo|redo|another|one more|do that again|reopen|restore|look up|google|new tab|next tab|previous tab|when I say|help|explain|work out|look at|select|copy|paste|zoom|move|research|repeat|again)\b",
+    r"(?:(?:can|could|would) you )?(?:please )?(?:open|launch|switch to|bring up|pull up|fire up|take me to|start up|pop open|go|show|click|press|type|scroll|find|search|close|play|put on|listen to|download|save|pause|resume|thank you|thanks|toggle|turn|volume|mute|reload|refresh|undo|redo|another|one more|do that again|reopen|restore|look up|google|new tab|next tab|previous tab|when I say|help|explain|work out|look at|select|copy|paste|zoom|move|research|repeat|again)\b",
     re.I,
 )
 
@@ -40,7 +40,7 @@ def interpret(router, text, first):
         return "awake"
     if first and clean == text:
         return "ignore"
-    if key in router.phrases or COMMAND.match(clean) or (clean != text and key):
+    if key in router.phrases or COMMAND.match(clean) or (clean != text and key) or router.bare_song(clean):
         return "command"
     return "ignore"
 
