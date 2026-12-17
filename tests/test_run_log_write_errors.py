@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from freefall import cli
 from freefall.clock import SessionClock
 from freefall.config import Config
 from freefall.providers.base import ProviderError
@@ -15,6 +16,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.server.session import Session
 from freefall.telemetry import RunRecordError, Telemetry, iter_run
 from freefall.types import Frame
+from test_voice_local import _fake_capture
 
 FULL = OSError(errno.ENOSPC, "No space left on device")
 
@@ -184,3 +186,58 @@ def test_a_record_that_cannot_be_written_as_json_still_raises(tmp_path, capsys):
     tel.close()
     assert [r["type"] for r in iter_run(tmp_path / "s.jsonl")] == ["ok"]
     assert "run log stopped" not in capsys.readouterr().err
+
+
+class CloseFails:
+    """A real run-log file whose every write and flush succeeds, but whose
+    close reports a delayed write error, as a network drive can."""
+
+    def __init__(self, fh):
+        self.fh = fh
+
+    def write(self, s):
+        return self.fh.write(s)
+
+    def flush(self):
+        self.fh.flush()
+
+    def close(self):
+        self.fh.close()
+        raise OSError(errno.EIO, "Input/output error")
+
+
+def test_a_log_that_cannot_be_closed_warns_once_and_then_does_nothing(tmp_path, capsys):
+    tel = Telemetry(tmp_path, SessionClock(), session_id="s")
+    tel._fh = CloseFails(tel._fh)
+    tel.event("run_done", status="done")
+    tel.close()  # on main: OSError: [Errno 5] Input/output error
+    tel.event("timing", ms=1)  # a writer after the close: nothing, not ValueError
+    tel.close()
+    assert tel._fh is None
+    assert [r["type"] for r in iter_run(tmp_path / "s.jsonl")] == ["run_done"]
+    err = capsys.readouterr().err
+    assert err.count("run log may be incomplete: cannot close ") == 1 and str(tmp_path / "s.jsonl") in err
+    assert "run log stopped" not in err
+
+
+@pytest.mark.parametrize(
+    ("outcome", "code", "result"),
+    [("done", 0, "result: done after 1 turn(s)"), ("model error", 1, "HTTP 401 from api.example.com: invalid key")],
+)
+def test_the_cli_keeps_its_exit_code_when_the_log_cannot_close(monkeypatch, tmp_path, capsys, outcome, code, result):
+    model = FakeProvider(script='done "opened"\n') if outcome == "done" else FailedModel(script="")
+    _fake_capture(monkeypatch)
+    monkeypatch.setattr("freefall.providers.get_provider", lambda *_: model)
+    cfg = cli.Config(provider="fake:scripted", decider="fake", data_dir=str(tmp_path), runs_dir=str(tmp_path / "runs"))
+    monkeypatch.setattr(cli, "load_config", lambda *_: cfg)
+    opened = Telemetry.__init__
+
+    def on_a_network_drive(self, *args, **kwargs):
+        opened(self, *args, **kwargs)
+        self._fh = CloseFails(self._fh)
+
+    monkeypatch.setattr(Telemetry, "__init__", on_a_network_drive)
+    assert cli.main(["run", "--text", "open Notepad", "--no-tap"]) == code  # on main: OSError, exit 1
+    out, err = capsys.readouterr()
+    assert result in out
+    assert err.count("run log may be incomplete: cannot close ") == 1

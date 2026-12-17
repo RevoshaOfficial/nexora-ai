@@ -53,13 +53,23 @@ class Telemetry:
             fh, self._fh = self._fh, None
             with contextlib.suppress(OSError):
                 fh.close()
-            with contextlib.suppress(OSError):  # a stderr that is gone too
-                print(f"run log stopped: cannot write {self.path}: {exc.strerror or exc}", file=sys.stderr, flush=True)
+            self._warn("stopped: cannot write", exc)
 
     def close(self) -> None:
-        if self._fh:
-            self._fh.close()
-            self._fh = None
+        fh, self._fh = self._fh, None
+        if not fh:
+            return
+        try:
+            fh.close()
+        except OSError as exc:
+            # Every record was already flushed, but some systems (a network
+            # drive, a disk removed at the end) report a delayed write error
+            # only here. The session's outcome stands: say so once.
+            self._warn("may be incomplete: cannot close", exc)
+
+    def _warn(self, what: str, exc: OSError) -> None:
+        with contextlib.suppress(OSError):  # a stderr that is gone too
+            print(f"run log {what} {self.path}: {exc.strerror or exc}", file=sys.stderr, flush=True)
 
 
 class RunRecordError(ValueError):
