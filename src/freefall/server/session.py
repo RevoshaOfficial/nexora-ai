@@ -32,6 +32,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
+from ..decide.local import direct_request
 from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
@@ -748,6 +749,11 @@ class Session:
             if handsfree:
                 if is_hesitation(text):
                     return
+                # Check locally before queuing or creating a task: background
+                # conversation must not reach the planner or task history.
+                if not direct_request(text) and self.instant_request(text) is None:
+                    log("Floating mic: Ignored background speech")
+                    return
                 if self.waiting_phrases or (self.job and not self.job.done()):
                     if len(self.waiting_phrases) >= MAX_WAITING_PHRASES:
                         await self.emit("error", code="audio", message=SPEECH_QUEUE_FULL)
@@ -1190,6 +1196,13 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
+    def instant_request(self, text):
+        # Browser shortcuts need the app input goes to: the target, else
+        # the app the client reports in front (None when it does not say).
+        front = self.state.get("frontmost_app")
+        app = self.target_app or (front if isinstance(front, str) else None)
+        return instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app)
+
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1209,13 +1222,7 @@ class Session:
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
         if routine is None and key is None and provider is None:
-            # Browser shortcuts need the app input goes to: the target, else
-            # the app the client reports in front (None when it does not say).
-            front = self.state.get("frontmost_app")
-            app = self.target_app or (front if isinstance(front, str) else None)
-            intent = instant.match(
-                text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
-            )
+            intent = self.instant_request(text)
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)

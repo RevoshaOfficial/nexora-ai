@@ -171,6 +171,80 @@ def test_hesitation_does_not_start_another_handsfree_task():
     asyncio.run(check())
 
 
+def test_side_conversation_while_busy_stays_out_of_the_queue_and_history(monkeypatch, capsys):
+    async def check():
+        remarks = [
+            "I packed a sandwich for lunch.",
+            "Alex said to open Calculator.",
+            "Can you pass the salt?",
+            "Hey, Freefall.",
+            "Freefall, please.",
+            "Please?",
+            "Could you...",
+        ]
+        phrases = ["Open Calculator.", *remarks, "Next tab."]
+        remaining = iter(phrases)
+        heard = asyncio.Event()
+
+        async def transcribe(pcm, rate):
+            heard.set()
+            return next(remaining)
+
+        recognizer = AsyncMock()
+        recognizer.transcribe.side_effect = transcribe
+        monkeypatch.setattr("freefall.server.session.make_stt", lambda *args: recognizer)
+        async with client(capabilities=["audio.handsfree"]) as (ws, session):
+            await send(ws, "input.audio.handsfree", on=True)
+            phrase = [VOICE] * 10 + [QUIET] * 20
+            await audio(ws, phrase)
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'open "Calculator"'
+            for _ in phrases[1:]:
+                heard.clear()
+                await audio(ws, phrase)
+                await asyncio.wait_for(heard.wait(), 2)
+            await ack(ws, first)
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == "press control+tab" and second["mode"] == "dry-run"
+            await ack(ws, second)
+            await until(ws, "task.updated", title="Next tab.", state="done")
+            assert {task.title for task in session.tasks.list()} == {"Open Calculator.", "Next tab."}
+            assert not session.waiting_phrases
+        log = capsys.readouterr().err
+        assert "Ignored background speech" in log
+        assert all(remark not in log for remark in remarks)
+
+    asyncio.run(check())
+
+
+def test_handsfree_filter_preserves_requests_and_explicit_input():
+    async def check():
+        session = Session(Config())
+        session.start = AsyncMock()
+        try:
+            for text in (
+                "Please search for Claude.",
+                "Then open the first result.",
+                "New tab.",
+                "Summarize this page.",
+                "Freefall, what is on my screen?",
+                "Type Freefall.",
+                "打开计算器",
+            ):
+                await session.listen(b"", transcript=text, handsfree=True)
+                session.start.assert_awaited_with(text, user=True)
+            session.start.reset_mock()
+            remark = "I packed a sandwich for lunch."
+            await session.listen(b"", transcript=remark, handsfree=True)
+            session.start.assert_not_awaited()
+            await session.heard(remark)
+            session.start.assert_awaited_once_with(remark, user=True)
+        finally:
+            await session.close()
+
+    asyncio.run(check())
+
+
 def test_spoken_stop_interrupts_an_action_with_another_phrase_waiting(monkeypatch):
     async def check():
         recognizer = AsyncMock()
