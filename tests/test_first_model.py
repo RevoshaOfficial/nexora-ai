@@ -54,13 +54,6 @@ def test_measured_safe_providers_come_first_cheapest_per_task_first():
     assert first_model.pick(keys("openrouter"), never, never) == "openrouter:anthropic/claude-haiku-5.5"
 
 
-def test_ark_matches_the_app_when_choosing_a_first_model():
-    seed = "ark:doubao-seed-2-2-turbo-261215"
-    assert first_model.pick(keys("ark"), lambda: False, never) == seed
-    assert first_model.pick(keys("ark", "deepseek"), lambda: False, never) == seed
-    assert first_model.pick(keys("ark"), lambda: True, never) == "chatgpt:default"
-
-
 def test_then_the_chatgpt_plan_other_keys_local_and_the_demo():
     assert first_model.pick(keys("anthropic"), lambda: True, never) == "chatgpt:default"
     assert first_model.pick(keys("anthropic"), lambda: False, never) == "anthropic:claude-haiku-5-5"
@@ -70,6 +63,13 @@ def test_then_the_chatgpt_plan_other_keys_local_and_the_demo():
     )
     assert first_model.pick(keys(), lambda: False, lambda: ["llama3:8b"]) == "fake:demo", "a text-only model cannot see"
     assert first_model.pick(keys(), lambda: False, lambda: []) == "fake:demo"
+
+
+def test_ark_matches_the_app_when_choosing_a_first_model():
+    seed = "ark:doubao-seed-2-2-turbo-261215"
+    assert first_model.pick(keys("ark"), lambda: False, never) == seed
+    assert first_model.pick(keys("ark", "deepseek"), lambda: False, never) == seed
+    assert first_model.pick(keys("ark"), lambda: True, never) == "chatgpt:default"
 
 
 def test_a_pick_below_full_safety_falls_back_to_the_static_default():
