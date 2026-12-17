@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .components import CanopySwitch, DropMark, Keycap, ModeSegments, secondary_button
-from .state import LOCAL_SPEECH_MODELS, PROVIDERS, AppState, provider_named
+from .state import LOCAL_SPEECH_MODELS, LOCAL_TTS_MODELS, PROVIDERS, AppState, provider_named
 from .theme import Palette, Radius, Typography, is_dark_mode
 from .popover_window import WindowPicker
 
@@ -87,7 +87,9 @@ class SettingsWindow(QWidget):
         self.state.changed.connect(self._refresh)
         self.state.modelsFetched.connect(self._on_models_fetched)
         self.state.speechStatusChanged.connect(self._refresh_speech)
+        self.state.ttsStatusChanged.connect(self._refresh_tts)
         self.state.refresh_speech_models()
+        self.state.refresh_tts_models()
 
     def _build_ui(self) -> None:
         dark = is_dark_mode()
@@ -289,12 +291,76 @@ class SettingsWindow(QWidget):
         v_l.addWidget(test_btn, 0, Qt.AlignmentFlag.AlignLeft)
         l.addWidget(v_w)
 
+        tts_w, tts_l = _section_card("Text to speech (TTS)", dark)
+        self._tts_lay = tts_l
+        l.addWidget(tts_w)
+
         stt_w, stt_l = _section_card("Speech to text", dark)
         self._stt_lay = stt_l
         l.addWidget(stt_w)
         l.addStretch(1)
+        self._refresh_tts()
         self._refresh_speech()
         return w
+
+    def _use_tts(self, mid: str) -> None:
+        self.state.tts_model = mid
+        self.state.save_settings()
+        self._refresh_tts()
+
+    def _refresh_tts(self) -> None:
+        dark = is_dark_mode()
+        while self._tts_lay.count():
+            it = self._tts_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        for m in LOCAL_TTS_MODELS:
+            mid = m["id"]
+            st = self.state.tts_states.get(mid, "missing")
+            in_use = self.state.tts_model == mid and st == "ready"
+            row_w = QWidget()
+            row = QHBoxLayout(row_w)
+            row.setContentsMargins(0, 2, 0, 2)
+            col = QVBoxLayout()
+            lbl = QLabel(f"{m['name']} ({m['size']})")
+            lbl.setFont(Typography.body())
+            lbl.setStyleSheet(f"color: {Palette.ink.css(dark)}; border: none;")
+            col.addWidget(lbl)
+            if st == "failed" and self.state.tts_errors.get(mid):
+                sub = QLabel(self.state.tts_errors[mid])
+                sub.setStyleSheet(f"color: {Palette.cutaway.css(dark)}; border: none;")
+                sub.setFont(Typography.caption())
+                sub.setWordWrap(True)
+                col.addWidget(sub)
+            row.addLayout(col, 1)
+            if st == "downloading":
+                pct = int(self.state.tts_progress.get(mid, 0.0) * 100)
+                bar = QProgressBar()
+                bar.setFixedWidth(110)
+                bar.setValue(pct)
+                row.addWidget(bar)
+                plbl = QLabel(f"{pct}%")
+                plbl.setFont(Typography.caption())
+                plbl.setStyleSheet(f"color: {Palette.ink2.css(dark)}; border: none;")
+                row.addWidget(plbl)
+                cb = secondary_button("Cancel")
+                cb.clicked.connect(self.state.cancel_tts_install)
+                row.addWidget(cb)
+            elif st == "ready":
+                if in_use:
+                    ul = QLabel("✓ In use")
+                    ul.setStyleSheet(f"color: {Palette.landed.css(dark)}; font-weight: 600; border: none;")
+                    row.addWidget(ul)
+                else:
+                    ub = secondary_button("Use")
+                    ub.clicked.connect(lambda _=False, x=mid: self._use_tts(x))
+                    row.addWidget(ub)
+            else:
+                db = secondary_button("Try again" if st == "failed" else "Download")
+                db.setEnabled(self.state.tts_working is None)
+                db.clicked.connect(lambda _=False, x=mid: self.state.install_tts_model(x))
+                row.addWidget(db)
+            self._tts_lay.addWidget(row_w)
 
     def _use_speech(self, mid: str) -> None:
         self.state.speech_model = mid

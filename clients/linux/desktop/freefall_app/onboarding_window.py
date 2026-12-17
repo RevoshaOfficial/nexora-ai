@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
 
 from .components import CanopySwitch, DropMark, Keycap, secondary_button
 from .overlay_window import build_drop_path
-from .state import LOCAL_SPEECH_MODELS, AppState, provider_named
+from .state import LOCAL_SPEECH_MODELS, LOCAL_TTS_MODELS, AppState, provider_named
 from .theme import OB, BuddyState, Gradient, Palette, Typography, hex_color, is_dark_mode
 from .x11_native import list_open_apps
 
@@ -237,6 +237,7 @@ class OnboardingWindow(QWidget):
         self._build_ui()
         self.state.changed.connect(self._refresh)
         self.state.speechStatusChanged.connect(self._refresh_speech)
+        self.state.ttsStatusChanged.connect(self._refresh_tts)
         self.state.modelsFetched.connect(self._on_models_fetched)
         self._go_step(0)
 
@@ -549,6 +550,20 @@ class OnboardingWindow(QWidget):
         self._speech_lay.setSpacing(6)
         l.addWidget(self._speech_box)
 
+        tts_hdr = QLabel("Text to speech (TTS)")
+        tts_hdr.setFont(Typography.label())
+        tts_hdr.setStyleSheet(f"color: {OB.ink2.css(dark)};")
+        l.addWidget(tts_hdr)
+
+        self._tts_box = QFrame()
+        self._tts_box.setStyleSheet(
+            f"QFrame {{ background: {OB.card.css(dark)}; border-radius: 14px; border: 1px solid {OB.line.css(dark)}; }}"
+        )
+        self._tts_lay = QVBoxLayout(self._tts_box)
+        self._tts_lay.setContentsMargins(12, 8, 12, 8)
+        self._tts_lay.setSpacing(6)
+        l.addWidget(self._tts_box)
+
         speak_row = QHBoxLayout()
         sl = QLabel("Also speak replies (answers are always written on screen)")
         sl.setFont(Typography.body())
@@ -566,6 +581,7 @@ class OnboardingWindow(QWidget):
         scroll.setWidget(w)
         ol.addWidget(scroll, 1)
         self._refresh_speech()
+        self._refresh_tts()
         return outer
 
     def _build_practice_page(self, dark: bool) -> QWidget:
@@ -659,6 +675,7 @@ class OnboardingWindow(QWidget):
 
         if step == "voice":
             self.state.refresh_speech_models()
+            self.state.refresh_tts_models()
         self._refresh()
 
     def _on_back(self) -> None:
@@ -823,3 +840,64 @@ class OnboardingWindow(QWidget):
         self.state.speech_model = mid
         self.state.save_settings()
         self._refresh_speech()
+
+    def _refresh_tts(self) -> None:
+        dark = is_dark_mode()
+        while self._tts_lay.count():
+            it = self._tts_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+
+        for m in LOCAL_TTS_MODELS:
+            mid = m["id"]
+            st = self.state.tts_states.get(mid, "missing")
+            in_use = self.state.tts_model == mid and st == "ready"
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(4, 4, 4, 4)
+            col = QVBoxLayout()
+            t1 = QLabel(f"{m['name']}  ·  {m['size']}")
+            t1.setFont(Typography.label())
+            t1.setStyleSheet(f"color: {OB.ink.css(dark)}; border: none;")
+            col.addWidget(t1)
+            if st == "failed" and self.state.tts_errors.get(mid):
+                t2 = QLabel(self.state.tts_errors[mid])
+                t2.setStyleSheet(f"color: {Palette.cutaway.css(dark)}; border: none;")
+                t2.setFont(Typography.caption())
+                t2.setWordWrap(True)
+                col.addWidget(t2)
+            rl.addLayout(col, 1)
+
+            if st == "downloading":
+                pct = int(self.state.tts_progress.get(mid, 0.0) * 100)
+                bar = QProgressBar()
+                bar.setFixedWidth(110)
+                bar.setValue(pct)
+                rl.addWidget(bar)
+                plbl = QLabel(f"{pct}%")
+                plbl.setFont(Typography.caption())
+                plbl.setStyleSheet(f"color: {OB.ink2.css(dark)}; border: none;")
+                rl.addWidget(plbl)
+                cb = secondary_button("Cancel")
+                cb.clicked.connect(self.state.cancel_tts_install)
+                rl.addWidget(cb)
+            elif st == "ready":
+                if in_use:
+                    lbl = QLabel("✓ In use")
+                    lbl.setStyleSheet(f"color: {OB.ok.css(dark)}; font-weight: 600; border: none;")
+                    rl.addWidget(lbl)
+                else:
+                    ub = secondary_button("Use")
+                    ub.clicked.connect(lambda _=False, x=mid: self._use_tts(x))
+                    rl.addWidget(ub)
+            else:
+                db = secondary_button("Try again" if st == "failed" else "Download")
+                db.setEnabled(self.state.tts_working is None)
+                db.clicked.connect(lambda _=False, x=mid: self.state.install_tts_model(x))
+                rl.addWidget(db)
+            self._tts_lay.addWidget(row)
+
+    def _use_tts(self, mid: str) -> None:
+        self.state.tts_model = mid
+        self.state.save_settings()
+        self._refresh_tts()
