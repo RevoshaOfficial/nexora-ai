@@ -1003,10 +1003,14 @@ import Testing
 
         // The live table is built on the main thread (TIS asserts that).
         await MainActor.run { KeyboardLayout.shared.warmUp() }
+        // Codes 0...50 are the main ANSI keys. ISO/JIS layouts, and layouts
+        // that keep ASCII punctuation on keypad/extended keys (Pinyin maps
+        // "." to keypad decimal 65), resolve to codes up to 127: still one
+        // keystroke that types the character.
         for ch in ["=", "+", "-", "[", "]", ";", "\\", "/", "`", "'", ",", "."] {
             let stroke = KeyboardLayout.shared.resolveStroke(ch)
             #expect(stroke != nil)
-            if let stroke { #expect(stroke.code <= 50) }
+            if let stroke { #expect(stroke.code < 128, "layout \(KeyboardLayout.shared.currentLayoutID): \(ch) -> code \(stroke.code), flags \(stroke.flags)") }
         }
     }
 
