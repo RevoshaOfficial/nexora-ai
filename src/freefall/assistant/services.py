@@ -15,7 +15,7 @@ from pathlib import Path
 from . import ROOT, SOURCE
 
 WHISPER = ROOT / "engines/whisper.cpp/whisper-server"
-BASE = ROOT / "models/whisper-base/ggml-base.bin"
+BASE = ROOT / "models/whisper-turbo/ggml-large-v3-turbo.bin"
 SPEECH_PORT = 18178
 SPARK_PORT = 8002
 SPEECH_URL = f"http://127.0.0.1:{SPEECH_PORT}/v1"
@@ -25,8 +25,8 @@ WHISPER_SOURCES = {
         "4050bbda7cec9f2b96b5761e7c709fa3d71cc4e4200bf4d8dabdabdf01b8ea7b",
     ),
     BASE: (
-        Path.home() / ".cache/openwhispr/whisper-models/ggml-base.bin",
-        "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+        Path.home() / ".cache/openwhispr/whisper-models/ggml-large-v3-turbo.bin",
+        "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
     ),
 }
 

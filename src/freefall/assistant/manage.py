@@ -129,7 +129,7 @@ def setup():
     )
     (ROOT / "versions.json").write_text(json.dumps(versions, indent=2))
     (ROOT / "disabled").unlink(missing_ok=True)
-    print("Verified Qwen3-4B Q4_K_M, llama.cpp b8500, Whisper and ggml-base")
+    print("Verified Qwen3-4B Q4_K_M, llama.cpp b8500, Whisper and ggml-large-v3-turbo")
 
 
 def running():
@@ -260,6 +260,7 @@ def main(args):
         "engines/llama.cpp",
         "engines/whisper.cpp",
         "models/whisper-base",
+        "models/whisper-turbo",
         "runtime",
         "config",
         "logs",
@@ -330,6 +331,7 @@ def main(args):
                 ENGINE,
                 ROOT / "engines/whisper.cpp",
                 ROOT / "models/whisper-base",
+                ROOT / "models/whisper-turbo",
                 ROOT / "cache",
                 ROOT / "runtime",
                 ROOT / "logs",

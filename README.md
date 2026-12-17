@@ -15,27 +15,26 @@
 > Firefox opens.<br>
 > **“Open Gmail.”**<br>
 > Your inbox opens in Firefox.<br>
-> **“That’s enough.”**<br>
-> Yo Chat goes back to waiting for its wake phrase.
+> **Yo Chat, play "The Cure"**<br>
+> Olivia Rodrigo starts playing
 
-Hold your talk shortcut for a single request, or turn on hands-free mode for follow-ups. The menu bar shows how long you have left to speak. The default is 15 seconds.
 
 ## How it works
 
 | What you say | What handles it | Where it runs |
 | --- | --- | --- |
 | “Open DaVinci.” | A saved nickname launches DaVinci Resolve. | macOS |
-| “Bring up that OpenAI app.” | Qwen3-4B can match a paraphrase to a registered app. | Mac · Metal |
+| “Pull up GPT.” | Qwen3-4B can match a paraphrase to a registered app. | Mac · Metal |
 | “Click the Settings button.” | Freefall checks for a unique accessible button in the shared app. If needed, Holo4 examines the screen. | Mac or Spark |
 | “Work out why this window is stuck.” | Holo4 plans a sequence of actions using screen context. | DGX Spark |
 
-Whisper transcribes speech on the Mac. The wake detector keeps a short rolling buffer in memory. When visual planning is needed, the app can send request text and screenshots to your Spark over SSH. Use **Private mode** to limit capture to one application.
+It goes macOS -> Qwen (small) -> Qwen (large on Spark), depending on how complicated the instruction is. The aim is to optimise the initial layer so much that very few instructions use the Spark since it is slower.
 
 ## Quick start
 
 The assistant is a **source preview** on `main`. The upstream Freefall release has a different feature set.
 
-You’ll need macOS 14 or later on Apple silicon, Swift 6 command-line tools, Python 3.12 or 3.13 and `uv`. Setup currently expects a compatible OpenWhispr installation with the Whisper base model downloaded. It checks both files against [pinned checksums](https://github.com/SnakeCherry/Yo-Chat/blob/main/src/freefall/assistant/services.py).
+You’ll need macOS 14 or later on Apple silicon, Swift 6 command-line tools, Python 3.12 or 3.13 and `uv`. Setup currently expects a compatible OpenWhispr installation with the Whisper large-v3-turbo model downloaded. It checks both files against [pinned checksums](https://github.com/SnakeCherry/Yo-Chat/blob/main/src/freefall/assistant/services.py).
 
 ```sh
 git clone --branch main https://github.com/SnakeCherry/Yo-Chat.git
@@ -46,7 +45,7 @@ cd Yo-Chat
 open local/YoChat.app
 ```
 
-The app still appears as **Freefall** in Finder and macOS permissions. After setup, open it directly. It starts Whisper and the local classifier and tries to connect to the SSH host `spark`. For visual tasks, follow the [Spark setup notes](https://github.com/SnakeCherry/Yo-Chat/blob/main/ASSISTANT.md#manage-from-the-freefall-folder).
+The app appears as **YoChat.app** in Finder and macOS permissions. After setup, open it directly. It starts Whisper and the local classifier and tries to connect to the SSH host `spark`. For visual tasks, follow the [Spark setup notes](https://github.com/SnakeCherry/Yo-Chat/blob/main/ASSISTANT.md#manage-from-the-freefall-folder).
 
 Start in **Dry Run** to see what the assistant would do. Choose **Drive** when you want it to control the foreground app.
 
