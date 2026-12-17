@@ -83,6 +83,13 @@ def _clusters(text: str) -> list[str]:
     out: list[str] = []
     i, n = 0, len(text)
     while i < n:
+        # A CRLF is one line break. The Windows backend normalises each event on
+        # its own, so a CR left at the end of one chunk and an LF at the start of
+        # the next are posted as two Return presses for one line break.
+        if text.startswith("\r\n", i):
+            out.append("\r\n")
+            i += 2
+            continue
         j = i + 1
         while j < n:
             ch = text[j]

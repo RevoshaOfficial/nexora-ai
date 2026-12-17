@@ -9,7 +9,7 @@ with its base), which the client then posted as two half glyphs.
 
 from __future__ import annotations
 
-from freefall.act.events import TYPE_CHUNK, HeldState, plan_events
+from freefall.act.events import TYPE_CHUNK, HeldState, plan_events, type_chunks
 from freefall.commands import parse_line
 
 FAMILY = "\U0001f468\u200d\U0001f469\u200d\U0001f467"  # man ZWJ woman ZWJ girl: one glyph
@@ -80,3 +80,25 @@ def test_one_glyph_longer_than_the_limit_is_split_at_the_limit():
     chunks = typed(text)
     assert "".join(chunks) == text
     assert all(units(c) <= TYPE_CHUNK for c in chunks)
+
+
+def test_a_crlf_is_never_split_across_chunks():
+    # The Windows backend normalises each event on its own, so a CR at the end of
+    # one chunk and the LF at the start of the next are two Return presses for
+    # one line break.
+    text = "\u4e2d" * (TYPE_CHUNK - 1) + "\r\nnext"
+    chunks = type_chunks(text)
+    assert "".join(chunks) == text
+    assert any("\r\n" in chunk for chunk in chunks), chunks
+    for chunk in chunks[:-1]:
+        assert not chunk.endswith("\r"), chunks
+    for chunk in chunks[1:]:
+        assert not chunk.startswith("\n"), chunks
+
+
+def test_a_crlf_holds_after_a_boundary_moves():
+    text = "\u4e2d" * TYPE_CHUNK + "\r\n" + "x" * TYPE_CHUNK
+    chunks = type_chunks(text)
+    assert "".join(chunks) == text
+    assert all(units(chunk) <= TYPE_CHUNK for chunk in chunks), [units(c) for c in chunks]
+    assert sum("\r\n" in chunk for chunk in chunks) == 1, chunks
