@@ -1407,3 +1407,29 @@ def test_quiet_input_and_unclear_words_never_execute(router, monkeypatch):
                 assert (await until(ws, "error", code="audio"))["message"].startswith(message)
             assert transcribe.await_count == 2 and not s.start.called
     asyncio.run(asyncio.wait_for(go(), 5))
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_spark_outage_keeps_shortcuts_working(router, monkeypatch, available):
+    from freefall.brain.loop import Brain, RunResult
+
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    run = AsyncMock(return_value=RunResult("error", failed_model="Spark", error="connection refused"))
+    monkeypatch.setattr(Brain, "run", run)
+
+    async def go():
+        async with client("drive", provider="openai-compatible:spark", decider="fake:demo") as (ws, s):
+            s.health = SimpleNamespace(ready=lambda key: False, wait=AsyncMock(return_value=available))
+            await s.assistant_progress("Checking command…")
+            await s.start("find the settings button on this page", user=True)
+            await until(ws, "live.transcript", role="agent", text="Unable to figure that out right now.")
+            await until(ws, "computer.label.updated", label="Listening")
+            assert run.await_count == int(available)
+            await s.start("open Gmail", user=True)
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert "mail.google.com" in command["line"]
+            await ack(ws, command)
+            await s.job
+            s.health.wait.assert_awaited_once_with("spark", 1)
+
+    asyncio.run(asyncio.wait_for(go(), 5))
