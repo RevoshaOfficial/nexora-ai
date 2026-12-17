@@ -258,6 +258,7 @@ public final class ClientSession {
     var capabilities: [String] {
         var c = Freefall.capabilities
         c.append("assistant.closeClaude")
+        c.append("assistant.windowActions")
         c.append("assistant.youtube")
         if overlay != nil {
             c.append("draw")
@@ -993,8 +994,41 @@ public final class ClientSession {
         return min(asked, cap)
     }
 
+    private var pendingWindow: (id: String, action: String, window: AXNode)?
+
     func confirm(_ r: ConfirmRequest) {
+        pendingWindow = nil
+        if let action = r.window_action, ["front", "kitty"].contains(action),
+           let id = r.cmd_id, config.mode != .dryRun {
+            let ticket = generation
+            guard config.targetApp == nil, let app = Executor.windowApp(action) else {
+                send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
+                overlay?.model.showError("No matching window")
+                return
+            }
+            axWork.async { [weak self] in
+                let window = Executor.focusedWindow(app)
+                DispatchQueue.main.async {
+                    guard let self, self.generation == ticket else { return }
+                    guard let window, !app.isTerminated else {
+                        self.send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
+                        self.overlay?.model.showError("Window unavailable")
+                        return
+                    }
+                    self.pendingWindow = (id, action, window)
+                    var request = r
+                    request.summary = "Close " + (app.localizedName ?? "current") + " window"
+                    self.showConfirmation(request)
+                }
+            }
+            return
+        }
+        showConfirmation(r)
+    }
+
+    private func showConfirmation(_ r: ConfirmRequest) {
         if let o = overlay {
+            if o.model.voiceCaption != nil { o.model.caption(r.summary, stage: "CONFIRM") }
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
         } else {
@@ -1250,12 +1284,19 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
+        let window = pendingWindow.flatMap { $0.id == cmd.cmd_id && $0.action == cmd.window_action ? $0.window : nil }
+        pendingWindow = nil
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = cmd.close_claude == true
-                ? backend.closeClaude(command)
-                : backend.execute(command, mapping: mapping)
+            let out: ExecOutcome
+            if let action = cmd.window_action {
+                out = backend.windowAction(action, command: command, approved: window, active: { self.generation == ticket })
+            } else if cmd.close_claude == true {
+                out = backend.closeClaude(command)
+            } else {
+                out = backend.execute(command, mapping: mapping)
+            }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
@@ -1342,6 +1383,7 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
+        pendingWindow = nil
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop

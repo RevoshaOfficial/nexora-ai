@@ -13,29 +13,24 @@ public enum Theme {
     }
 
     public enum Palette {
-        public static let lilac = Color(nsColor: NSColor(hex: 0xC9B8FF))
-        public static let mint = Color(nsColor: NSColor(hex: 0x9DF0CF))
-        public static let titleBar = LinearGradient(
-            colors: [dynamic(0x8FA8FF, 0x343F73), dynamic(0x7DE3C3, 0x234E50)],
-            startPoint: .leading, endPoint: .trailing)
-        public static let canopy = dynamic(0xFF6FB5, 0xFF6FB5)
+        public static let canopy = dynamic(0xFF6FB5, 0xFF91C7)
         public static let canopyHi = dynamic(0xFFC2E2, 0xFFC2E2)
-        public static let canopyDeep = dynamic(0xD64890, 0xD64890)
-        public static let canopySoft = dynamic(0xFF6FB5, 0xFF6FB5, la: 0.12, da: 0.16)
-        public static let sky = dynamic(0x8FA8FF, 0xA9D6F5)
-        public static let hold = dynamic(0xE0A100, 0xFFC933)
-        public static let holdDeep = dynamic(0x965000, 0xFF9F5A)
-        public static let cutaway = dynamic(0xB4302A, 0xFF9690)
-        public static let landed = dynamic(0x1B7F55, 0x9DF0CF)
+        public static let canopyDeep = dynamic(0xA72C6D, 0xFF6FB5)
+        public static let canopySoft = dynamic(0xFF6FB5, 0xFF91C7, la: 0.12, da: 0.16)
+        public static let sky = dynamic(0x8FA8FF, 0x9BD7FF)
+        public static let hold = dynamic(0xF2A600, 0xFFBB2E)
+        public static let holdDeep = dynamic(0xD48A00, 0xE8A010)
+        public static let cutaway = dynamic(0xE3365A, 0xFF5577)
+        public static let landed = dynamic(0x1FA971, 0x38C98B)
         public static let ink = dynamic(0x1E2340, 0xF5F7FA)
-        public static let ink2 = dynamic(0x4A5373, 0xB7C0D4)
-        public static let ink3 = dynamic(0x626D8A, 0xA9B5D0)
-        public static let hairline = dynamic(0x1E2340, 0xFFFFFF, la: 0.10, da: 0.09)
-        public static let hairlineStrong = dynamic(0x1E2340, 0xFFFFFF, la: 0.16, da: 0.16)
-        public static let surface = dynamic(0xFFFFFF, 0x292F50)
-        public static let surfaceSunken = dynamic(0xF5F7FA, 0x1E2340)
-        public static let materialTint = dynamic(0xA9D6F5, 0x292F50, la: 0.72, da: 0.78)
-        public static let stratos = Color(nsColor: NSColor(hex: 0x1E2340))
+        public static let ink2 = dynamic(0x5A606C, 0xA4A9B5)
+        public static let ink3 = dynamic(0x8C919C, 0x6D7380)
+        public static let hairline = dynamic(0x15171C, 0xFFFFFF, la: 0.10, da: 0.09)
+        public static let hairlineStrong = dynamic(0x15171C, 0xFFFFFF, la: 0.16, da: 0.16)
+        public static let surface = dynamic(0xFFFFFF, 0x1D1F26)
+        public static let surfaceSunken = dynamic(0xF2F3F5, 0x15171C)
+        public static let materialTint = dynamic(0xFFFFFF, 0x1E2028, la: 0.72, da: 0.78)
+        public static let stratos = Color(nsColor: NSColor(hex: 0x0E1222))
     }
 
     public enum Gradient {

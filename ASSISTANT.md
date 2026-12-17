@@ -94,3 +94,15 @@ Progress, captions and confirmation controls stay visible when **Show pixel curs
 - “Go on YouTube and play SOS” opens the video when the matched filename ends in a YouTube ID in brackets. Otherwise Firefox opens YouTube results. “Search up this song” gives you 15 seconds to say “play” followed by the title. A search sends the title to YouTube.
 - “Download this song” reads the current Firefox video using Accessibility. You can also type `download https://www.youtube.com/watch?v=B402rKl4bUg`. Only download material you have permission to save. This requires full-screen sharing in Drive or Background, yt-dlp and ffmpeg. Only the selected video goes to the configured music folder. Stop cancels the download.
 - While Spark plans, a recognised local song can play through ~/.nix-profile/bin/mpv without taking focus. Say “stop music” to stop that player. When no planner is running, songs open in the default macOS player. Other desktop actions still use Switch task or Do next.
+
+## Speech, captions and everyday controls
+
+Hands-free mode uses the local Silero detector when a compatible OpenWhispr model is installed by setup. The copy lives in `local/models/wake`. Without it, Yo Chat uses the energy detector. Only the wake detector listens between conversational windows. For an open command, local Whisper can start after 200 ms of quiet. A preview cannot trigger an action. Speech resuming before the 500 ms endpoint invalidates the preview. Short follow-ups arriving during the last transcription are buffered for up to one second.
+
+The caption panel on the main display shows the preview, recognised command and progress even when the pixel cursor is hidden. It clears after four seconds without an update. Captions can be visible to people looking at your display. Use push-to-talk around other voices or music with prominent vocals.
+
+- “Open dash Blackboard” and “open-Blackboard” use the configured Blackboard destination.
+- “Pause” looks for a Pause control in the foreground player or browser. Yo Chat can also pause or resume its own background mpv process.
+- “Turn down the volume” changes the default output by one step on devices supporting software volume. “Pause and turn the volume down” runs the second step only if the first succeeds.
+- “Close the terminal” targets Kitty. “Close this window” targets the front window. Approve the named window before closing it. A change of window cancels the close.
+- “Thank you” acknowledges feedback. It never approves a confirmation or starts a planner task.

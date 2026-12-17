@@ -2,6 +2,9 @@
 
 import asyncio
 import math
+import logging
+from ..audio.early import EarlyTranscriber, early_enabled
+from ..audio.stt import make_stt
 from collections import deque
 import re
 import sys
@@ -10,11 +13,11 @@ import time
 from . import ROOT, current
 from .services import SPEECH_URL
 from ..audio.vad import EnergyVAD
-from ..audio.utterance import is_stop
+from ..audio.utterance import clean_transcript, is_stop
 
 WINDOW = 15
 COMMAND = re.compile(
-    r"(?:(?:can|could|would) you )?(?:please )?(?:open|launch|switch to|bring up|pull up|fire up|take me to|start up|pop open|go|show|click|press|type|scroll|find|search|close|play|download|save|pause|toggle|turn|volume|mute|reload|refresh|undo|redo|new tab|next tab|previous tab|when I say|help|explain|work out|look at|select|copy|paste|zoom|move|research|repeat|again)\b",
+    r"(?:(?:can|could|would) you )?(?:please )?(?:open|launch|switch to|bring up|pull up|fire up|take me to|start up|pop open|go|show|click|press|type|scroll|find|search|close|play|download|save|pause|resume|thank you|thanks|toggle|turn|volume|mute|reload|refresh|undo|redo|new tab|next tab|previous tab|when I say|help|explain|work out|look at|select|copy|paste|zoom|move|research|repeat|again)\b",
     re.I,
 )
 
@@ -42,6 +45,46 @@ def interpret(router, text, first):
     return "ignore"
 
 
+class SpeechDetector:
+    """Stream 24 kHz microphone blocks to Silero in contiguous 512-sample frames."""
+
+    def __init__(self, np, sherpa):
+        from .manage import SILERO, SILERO_HASH, verify
+
+        if not SILERO.is_file():
+            raise FileNotFoundError(SILERO)
+        try:
+            verify(SILERO, SILERO_HASH)
+        except SystemExit as exc:
+            raise ValueError("Silero checksum mismatch") from exc
+        config = sherpa.VadModelConfig()
+        config.silero_vad.model = str(SILERO)
+        config.silero_vad.threshold = 0.38
+        config.silero_vad.min_speech_duration = 0.032
+        config.silero_vad.min_silence_duration = 0.032
+        self.model = sherpa.VadModel.create(config)
+        self.np = np
+        self.reset()
+
+    def reset(self):
+        self.model.reset()
+        self.pending = self.np.empty(0, dtype=self.np.float32)
+
+    def voiced(self, pcm):
+        # 960 samples become 640 with a short low-pass filter before decimation.
+        np = self.np
+        x = np.frombuffer(pcm, dtype="<i2").astype(np.float32).reshape(-1, 3)
+        y = np.empty(640, dtype=np.float32)
+        y[::2] = (2 * x[:, 0] + x[:, 1]) / 98304
+        y[1::2] = (x[:, 1] + 2 * x[:, 2]) / 98304
+        self.pending = np.concatenate((self.pending, y))
+        speech = False
+        while len(self.pending) >= 512:
+            speech = self.model.is_speech(self.pending[:512]) or speech
+            self.pending = self.pending[512:]
+        return speech
+
+
 class Detector:
     def __init__(self, phrase="Yo Chat"):
         path = str(ROOT / "modules/wake")
@@ -51,6 +94,11 @@ class Detector:
         import sherpa_onnx
 
         self.np = numpy
+        try:
+            self.speech = SpeechDetector(numpy, sherpa_onnx)
+        except Exception as exc:
+            logging.warning("Silero unavailable, using energy detection: %s", exc)
+            self.speech = None
         self.keyword = "HEY_CHAT" if phrase == "Hey Chat" else "YO_CHAT"
         d = ROOT / "models/wake"
         self.model = sherpa_onnx.KeywordSpotter(
@@ -90,11 +138,14 @@ class Window:
 
     def reset(self):
         self.detector.reset()
+        self.speech = getattr(self.detector, "speech", None)
+        if self.speech:
+            self.speech.reset()
         self.pre.clear()
         self.until = 0
         self.first = False
         self.speaking = False
-        self.vad = EnergyVAD(rate=24000)
+        self.vad = EnergyVAD(rate=24000, start_ms=40 if self.speech else 90)
 
     def extend(self, now):
         self.until = now + self.seconds
@@ -112,10 +163,13 @@ class Window:
             self.pre.clear()
         else:
             chunks = [pcm]
-        for chunk in chunks:
-            for event in self.vad.feed(chunk, emit_speech=False):
+        for i, chunk in enumerate(chunks):
+            voiced = self.speech.voiced(chunk) if self.speech else None
+            for event in self.vad.feed(chunk, emit_speech=False, speech=voiced):
                 self.speaking = event.kind == "start"
                 if event.kind == "end":
+                    if i < len(chunks) - 1:
+                        continue  # an earlier voice in the wake pre-roll
                     first = self.first
                     if len(event.pcm) >= 20 * 48000:
                         self.reset()
@@ -131,6 +185,9 @@ class HandsFree:
         self.timer = None
         self.token = None
         self.processing = None
+        self.early = None
+        self.backlog = deque(maxlen=25)
+        self.preview_sent = False
 
     def allowed(self):
         s = self.s
@@ -169,6 +226,11 @@ class HandsFree:
             return
         token, self.token = self.token, None
         self.window = None
+        self.backlog.clear()
+        self.preview_sent = False
+        if self.early:
+            self.early.cancel()
+            self.early = None
         if self.timer:
             self.timer.cancel()
         if self.processing and self.processing is not asyncio.current_task() and not self.processing.done():
@@ -202,10 +264,43 @@ class HandsFree:
             asyncio.create_task(self.disable("Hands-free paused"))
             return
         if self.s.transcription and not self.s.transcription.done():
+            if self.s.transcription is self.processing:
+                self.backlog.append((pcm, time.monotonic()))
             return
+        while self.backlog:
+            chunk, now = self.backlog.popleft()
+            self._feed(chunk, now)
+            if self.processing and not self.processing.done():
+                self.backlog.append((pcm, time.monotonic()))
+                return
+        self._feed(pcm, time.monotonic())
+
+    async def _preview(self, task):
+        # A speculative result is display-only. Resumed speech, disabling the
+        # microphone or reaching the endpoint invalidates the snapshot.
+        if self.early and self.window and self.allowed() and (raw := self.early.preview(task)):
+            text = clean_transcript(raw)
+            router = current(self.s.cfg, self.s.platform)
+            if router and interpret(router, text, self.window.first) == "command":
+                self.preview_sent = True
+                await self.s.emit("assistant.caption", heard=caption_text(text), preview="yes")
+
+    def _feed(self, pcm, now):
         before = bool(self.window.until), self.window.speaking
         try:
-            segment = self.window.feed(pcm, time.monotonic())
+            segment = self.window.feed(pcm, now)
+            if self.window.speaking and early_enabled(self.s.cfg):
+                if not self.early:
+                    self.early = EarlyTranscriber(make_stt(self.s.cfg.stt, self.s.cfg), 24000, pause_ms=200)
+                task = self.early.endpoint(self.window.vad.silence_ms, self.window.vad.utterance)
+                if self.preview_sent and not self.window.vad.silence_ms:
+                    self.preview_sent = False
+                    asyncio.create_task(self.s.emit("assistant.caption", heard="", preview="yes"))
+                if task:
+                    task.add_done_callback(lambda done: asyncio.create_task(self._preview(done)))
+            elif not segment and self.early:
+                self.early.cancel()
+                self.early = None
         except Exception:
             asyncio.create_task(self.disable("Wake detector unavailable"))
             return
@@ -213,7 +308,9 @@ class HandsFree:
             asyncio.create_task(self.report())
         if segment:
             data, first = segment
-            self.processing = self.s.transcription = asyncio.create_task(self.s.listen(data, handsfree=first))
+            self.preview_sent = False
+            early, self.early = self.early, None
+            self.processing = self.s.transcription = asyncio.create_task(self.s.listen(data, early, handsfree=first))
 
     async def accept(self, router, text, first):
         if not self.window or not self.allowed() or not router:

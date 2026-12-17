@@ -178,12 +178,18 @@ class WireGate(SafetyGate):
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         if getattr(self, "close_claude", False):
             what = "Close Claude window"
+        action = getattr(self, "window_action", None)
+        if action == "pause" and cmd.args.get("keys") != ["space"]:
+            action = None
+        if action:
+            what = {"kitty": "Close Kitty window", "front": "Close current window", "pause": "Pause media"}[action]
         approved = await s.request(
             key,
             "confirm.request",
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
+            **({"window_action": action} if action else {}),
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
@@ -292,6 +298,11 @@ class WireSink(Executor):
             if cmd.args["keys"] != ["cmd", "w"]:
                 return ExecResult(cmd, error="claude_window_unavailable")
             item["close_claude"] = True
+        if (getattr(self, "system_volume", False) and cmd.verb == "press"
+                and cmd.args["keys"] in (["volumeup"], ["volumedown"])):
+            item["window_action"] = cmd.args["keys"][0]
+        elif (action := getattr(self, "window_action", None)) and cmd.verb == "press":
+            item["window_action"] = action
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb == "copy":

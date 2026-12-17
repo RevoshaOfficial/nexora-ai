@@ -1,4 +1,5 @@
 import AppKit
+import AudioToolbox
 import ApplicationServices
 import Foundation
 import FreefallCore
@@ -676,6 +677,75 @@ public final class Executor {
         let t = clock.now()
         guard f.perform(action) else { return nil }
         return ExecOutcome(ok: true, via: "ax-confirm", postedAt: t, observed: f.summary, planned: planned)
+    }
+
+    // System volume keys posted to an individual background app do not
+    // reliably reach the output device. Change only the default output.
+    static func volumeStep(_ value: Float32, up: Bool) -> Float32 {
+        min(1, max(0, value + (up ? 0.0625 : -0.0625)))
+    }
+
+    func changeVolume(up: Bool, active: () -> Bool) -> ExecOutcome {
+        let failed = ExecOutcome(ok: false, error: "volume_unavailable", via: "none")
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var bytes = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &bytes, &device) == noErr,
+              device != kAudioObjectUnknown else { return failed }
+        address.mSelector = kAudioHardwareServiceDeviceProperty_VirtualMainVolume
+        address.mScope = kAudioDevicePropertyScopeOutput
+        var value: Float32 = 0
+        bytes = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &bytes, &value) == noErr, value.isFinite else { return failed }
+        value = Self.volumeStep(value, up: up)
+        guard active(), AudioObjectSetPropertyData(device, &address, 0, nil, bytes, &value) == noErr else { return failed }
+        return ExecOutcome(ok: true, via: "core-audio", postedAt: clock.now())
+    }
+
+    static func windowApp(_ action: String) -> NSRunningApplication? {
+        if action == "kitty" { return Apps.find("net.kovidgoyal.kitty") }
+        guard let app = Apps.frontmost, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        return app
+    }
+
+    static func focusedWindow(_ app: NSRunningApplication) -> AXNode? {
+        let node = AXNode.application(pid: app.processIdentifier)
+        return node.node(kAXFocusedWindowAttribute) ?? node.node(kAXMainWindowAttribute)
+    }
+
+    // These commands still pass the normal safety gate. Never post a blind Space
+    // or Cmd+W to whatever happens to have focus after a confirmation.
+    func windowAction(_ action: String, command: Command, approved: AXNode?, active: () -> Bool) -> ExecOutcome {
+        if ["volumeup", "volumedown"].contains(action), case .press(let keys) = command, keys == [action],
+           mode != .guide, targetApp == nil, held.isEmpty {
+            if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run") }
+            return changeVolume(up: action == "volumeup", active: active)
+        }
+        let pause = action == "pause"
+        let failure = ExecOutcome(ok: false, error: pause ? "pause_unavailable" : "window_unavailable", via: "none")
+        guard ["pause", "front", "kitty"].contains(action), mode != .guide, targetApp == nil, held.isEmpty,
+              case .press(let keys) = command, keys == (pause ? ["space"] : ["cmd", "w"]) else { return failure }
+        if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run") }
+        guard active(), let app = Self.windowApp(action), let window = Self.focusedWindow(app) else { return failure }
+        let button: AXNode?
+        if pause {
+            let mediaApps = ["com.apple.Music", "com.apple.QuickTimePlayerX", "com.spotify.client", "org.videolan.vlc",
+                             "com.colliderli.iina", "org.mozilla.firefox", "com.apple.Safari", "com.google.Chrome"]
+            guard mediaApps.contains(app.bundleIdentifier ?? "") else { return failure }
+            button = window.first(maxNodes: 500) { node in
+                guard node.role == "AXButton", node.enabled else { return false }
+                return [node.title, node.label].contains { ["pause", "pause (k)", "pause playback"].contains($0.lowercased()) }
+            }
+        } else {
+            guard let approved, CFEqual(window.element, approved.element) else { return failure }
+            button = window.node(kAXCloseButtonAttribute)
+        }
+        guard let button, button.pid == app.processIdentifier, button.enabled, !app.isTerminated,
+              Self.windowApp(action)?.processIdentifier == app.processIdentifier,
+              let current = Self.focusedWindow(app), CFEqual(window.element, current.element),
+              active(), button.perform(kAXPressAction) else { return failure }
+        return ExecOutcome(ok: true, via: pause ? "ax-pause" : "ax-close", postedAt: clock.now())
     }
 
     // The brain still gates cmd+w. Never send a global keystroke after confirmation.
