@@ -101,7 +101,48 @@ Add-Type -Namespace FreefallCheck -Name Win -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder s, int n);
+public static System.Collections.Generic.List<string> WindowsOf(uint pid) {
+  var found = new System.Collections.Generic.List<string>();
+  EnumWindows((h, l) => {
+    uint p; GetWindowThreadProcessId(h, out p);
+    if (p == pid) {
+      var c = new System.Text.StringBuilder(256); GetClassNameW(h, c, 256);
+      var t = new System.Text.StringBuilder(512); GetWindowTextW(h, t, 512);
+      found.Add(c + " '" + t + "' visible=" + IsWindowVisible(h));
+    }
+    return true;
+  }, IntPtr.Zero);
+  return found;
+}
 "@
+
+# Why the installed app showed no window: its windows, its log, and the screen.
+function Show-AppTrouble([System.Diagnostics.Process] $App, [string] $AppProfile) {
+  Write-Host "the app's windows:"
+  [FreefallCheck.Win]::WindowsOf([uint32]$App.Id) | ForEach-Object { Write-Host "  $_" }
+  foreach ($f in @("app.log", "brain.log")) {
+    $p = Join-Path $AppProfile "Freefall\logs\$f"
+    if (Test-Path -LiteralPath $p) {
+      Write-Host "$f, last lines:"
+      Get-Content -LiteralPath $p -Tail 20 | ForEach-Object { Write-Host "  $_" }
+    }
+  }
+  if ($Shots) {
+    New-Item -ItemType Directory -Force -Path $Shots | Out-Null
+    Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+    $b = [Windows.Forms.SystemInformation]::VirtualScreen
+    $Bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+    $G = [Drawing.Graphics]::FromImage($Bmp)
+    $G.CopyFromScreen($b.Left, $b.Top, 0, 0, $Bmp.Size)
+    $Bmp.Save((Join-Path $Shots "no-window-$Arch.png"), [Drawing.Imaging.ImageFormat]::Png)
+    $G.Dispose(); $Bmp.Dispose()
+  }
+}
 
 # Brain processes (python.exe serving freefall.cli) started from the install folder.
 function Get-InstalledBrain {
@@ -140,7 +181,10 @@ function Test-InstalledApp {
       $Hwnd = [FreefallCheck.Win]::FindWindowW("Freefall.App.Window", $null)
       if ($Hwnd -ne [IntPtr]::Zero -and [FreefallCheck.Win]::IsWindowVisible($Hwnd)) { break }
     }
-    if ($Hwnd -eq [IntPtr]::Zero) { throw "the installed Freefall.exe showed no window within 30 s" }
+    if ($Hwnd -eq [IntPtr]::Zero -or -not [FreefallCheck.Win]::IsWindowVisible($Hwnd)) {
+      Show-AppTrouble $App $AppProfile
+      throw "the installed Freefall.exe showed no window within 30 s"
+    }
     Write-Host "installed app: its window is shown"
     $Brains = @()
     for ($i = 0; $i -lt 90 -and -not $Brains; $i++) {
