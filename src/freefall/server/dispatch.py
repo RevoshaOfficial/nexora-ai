@@ -310,7 +310,10 @@ class WireSink(Executor):
 
     async def execute(self, cmd, frame):
         s = self.s
-        retry, self._type_retry = self._type_retry, None
+        # Only a Background field write can use the proof. Even a refused line expires it.
+        check_field = cmd.verb == "el_type" and s.mode == "background" and bool(s.target_app)
+        retry = self._type_retry if check_field else None
+        self._type_retry = None
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
@@ -359,7 +362,7 @@ class WireSink(Executor):
         # A new table can arrive before the acknowledgement. Only the one
         # that supplied this command's element can identify a different field.
         typed_table = None
-        if cmd.verb == "el_type" and s.mode == "background" and s.target_app:
+        if check_field:
             # The AX-only attempt is a shallow copy of the command. Its
             # fallback may have a new wire id but uses the same source element.
             if retry and not item.get("ax_only") and retry[:2] == (s.target_app, frame.seq):
