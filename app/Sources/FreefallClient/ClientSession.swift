@@ -321,6 +321,9 @@ public final class ClientSession {
     public func close() {
         stopped = true
         connection.onEvent = nil
+        connection.onMedia = nil
+        voice.stop()
+        stopSpeaking()
         connection.onOpen = nil
         connection.onClose = nil
         halt(nack: nil)

@@ -5,6 +5,7 @@ import FreefallCore
 import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
+import VideoToolbox
 
 /// One encoded screen frame, ready for the wire.
 public struct CapturedFrame: Sendable {
@@ -613,7 +614,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) {
-        guard !stopped else { return }
+        guard !stopped, width == CVPixelBufferGetWidth(pb), height == CVPixelBufferGetHeight(pb),
+              Self.valid(area), options.mode != .app || options.guardsFrames else { return }
         let jpeg: Data?
         var windows: Int?
         if options.guardsFrames {
@@ -621,8 +623,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
             guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
-            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
-            guard let out = Self.maskedJPEG(image, windows: appWindows(id.pid),
+            guard let out = Self.maskedJPEG(CIImage(cvPixelBuffer: pb), windows: appWindows(id.pid), fields: fields,
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
             else { return }
             windows = out.windows
@@ -631,8 +632,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             guard boundAlive(id) else { return }
         } else {
             guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
-            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
-            jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
+            let source = CIImage(cvPixelBuffer: pb)
+            guard let image = Self.protectedImage(source, fields: fields, windows: nil,
+                                                  width: width, height: height, area: area, context: ci) else { return }
+            jpeg = Self.jpeg(image, quality: options.jpegQuality)
         }
         guard let jpeg, !stopped else { return }
         send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
@@ -663,39 +666,74 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The pure part of emit() for target-app capture: black out everything
     /// outside the app's window rectangles (Quartz points) in a frame showing
     /// `area`, then encode. Nil when no window is in the frame (send nothing).
-    static func maskedJPEG(_ img: CIImage, windows: [(x: Double, y: Double, w: Double, h: Double)], width: Int, height: Int,
+    static func maskedJPEG(_ img: CIImage, windows: [(x: Double, y: Double, w: Double, h: Double)],
+                           fields: [CGRect] = [], width: Int, height: Int,
                            area: DisplayGeometry, quality: Double, context: CIContext) -> (jpeg: Data, windows: Int)? {
+        guard valid(area), width > 0, height > 0,
+              windows.allSatisfy({ [$0.x, $0.y, $0.w, $0.h].allSatisfy(\.isFinite) }) else { return nil }
         let rects = CaptureSource.maskRects(windows: windows, mapping: Mapping(shotW: width, shotH: height, display: area))
-        guard !rects.isEmpty, let data = jpeg(masked(img, rects: rects, height: height), quality: quality, context: context) else {
-            return nil
-        }
+        guard !rects.isEmpty,
+              let image = protectedImage(img, fields: fields, windows: rects, width: width,
+                                         height: height, area: area, context: context),
+              let data = jpeg(image, quality: quality) else { return nil }
         return (data, rects.count)
     }
 
-    /// Black out `fields` (Quartz global points) in a frame showing `area`,
-    /// rounded outward with a 2 px margin; fields off this frame are ignored.
-    static func redacted(_ img: CIImage, fields: [CGRect], width: Int, height: Int, area: DisplayGeometry) -> CIImage {
-        guard !fields.isEmpty, area.widthPt > 0, area.heightPt > 0 else { return img }
-        let sx = Double(width) / area.widthPt, sy = Double(height) / area.heightPt
-        var out = img
-        for f in fields where [f.origin.x, f.origin.y, f.size.width, f.size.height].allSatisfy(\.isFinite) && f.size.width > 0 && f.size.height > 0 {
-            let top = (Double(f.minY) - area.y) * sy
-            let px = CGRect(x: (Double(f.minX) - area.x) * sx, y: Double(height) - top - Double(f.height) * sy,
-                            width: Double(f.width) * sx, height: Double(f.height) * sy)  // CI is bottom-left
-            let r = px.insetBy(dx: -2, dy: -2).integral.intersection(img.extent)
-            if !r.isNull && !r.isEmpty { out = CIImage(color: .black).cropped(to: r).composited(over: out) }
-        }
-        return out
+    private static func valid(_ area: DisplayGeometry) -> Bool {
+        area.widthPt > 0 && area.heightPt > 0 &&
+            [area.x, area.y, area.widthPt, area.heightPt, area.x + area.widthPt, area.y + area.heightPt].allSatisfy(\.isFinite)
     }
 
-    /// Black frame with only `rects` (frame pixels, top-left origin) copied in.
-    static func masked(_ img: CIImage, rects: [[Int]], height: Int) -> CIImage {
-        var out = CIImage(color: .black).cropped(to: img.extent)
-        for r in rects {
-            let ci = CGRect(x: r[0], y: height - r[1] - r[3], width: r[2], height: r[3])  // CI is bottom-left
-            out = img.cropped(to: ci).composited(over: out)
+    // The capture stream supplies BGRA. Avoid Core Image's compute kernels on
+    // that path, including when the GPU is unavailable or the CPU driver fails.
+    private static func sourceImage(_ img: CIImage, context: CIContext) -> CGImage? {
+        if let buffer = img.pixelBuffer {
+            var image: CGImage?
+            guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image) == noErr else { return nil }
+            return image
         }
-        return out
+        return img.cgImage ?? context.createCGImage(img, from: img.extent)
+    }
+
+    /// Apply both privacy rules to one opaque CPU bitmap. A Core Image filter can
+    /// return unmodified pixels when its compute backend fails. Only use it to
+    /// obtain the source, never to enforce a privacy boundary.
+    /// nil windows means whole screen. An empty allowlist must produce no frame.
+    static func protectedImage(_ img: CIImage, fields: [CGRect], windows: [[Int]]?,
+                               width: Int, height: Int, area: DisplayGeometry, context: CIContext) -> CGImage? {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        guard valid(area), width > 0, height > 0, img.extent == bounds, windows?.isEmpty != true,
+              let source = sourceImage(img, context: context),
+              source.width == width, source.height == height else { return nil }
+        if windows == nil && fields.isEmpty { return source }
+        guard let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        canvas.setShouldAntialias(false)
+        canvas.interpolationQuality = .none
+        canvas.setFillColor(gray: 0, alpha: 1)
+        if let windows {
+            canvas.fill(bounds)
+            var allowed = [CGRect]()
+            for r in windows {
+                guard r.count == 4, r[0] >= 0, r[1] >= 0, r[2] > 0, r[3] > 0,
+                      r[0] <= width - r[2], r[1] <= height - r[3] else { return nil }
+                allowed.append(CGRect(x: r[0], y: height - r[1] - r[3], width: r[2], height: r[3]))
+            }
+            canvas.clip(to: allowed)
+        }
+        canvas.draw(source, in: bounds)
+        let sx = Double(width) / area.widthPt, sy = Double(height) / area.heightPt
+        guard sx.isFinite, sy.isFinite else { return nil }
+        for f in fields where [f.origin.x, f.origin.y, f.width, f.height].allSatisfy(\.isFinite) && f.width > 0 && f.height > 0 {
+            // AX uses global points from the top left. Quartz bitmaps start at the bottom.
+            let px = CGRect(x: (f.minX - area.x) * sx, y: Double(height) - (f.maxY - area.y) * sy,
+                            width: f.width * sx, height: f.height * sy)
+            guard [px.minX, px.minY, px.maxX, px.maxY].allSatisfy(\.isFinite) else { return nil }
+            let r = px.insetBy(dx: -2, dy: -2).integral.intersection(bounds)
+            if !r.isNull && !r.isEmpty { canvas.fill(r) }
+        }
+        return canvas.makeImage()
     }
 
     func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil) {

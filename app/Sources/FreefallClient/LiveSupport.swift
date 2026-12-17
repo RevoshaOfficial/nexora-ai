@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import AppKit
 import FreefallCore
 
@@ -198,44 +199,78 @@ extension String {
 
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
-    let engine = AVAudioEngine()
-    let node = AVAudioPlayerNode()
-    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
-    var started = false
+    // A mute, stop or disconnect can arrive before the first audio packet.
+    // Creating AVAudioPlayerNode in init can raise an Objective-C exception
+    // on a Mac with no usable output. Keep the whole graph absent until play.
+    private struct Output {
+        let engine: AVAudioEngine
+        let node: AVAudioPlayerNode
+    }
+    private var output: Output?
+    private let lock = NSLock()
+    private let canOutput: () -> Bool
+    private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000,
+                                       channels: 1, interleaved: false)!
     public var onLevel: ((Double) -> Void)?
 
-    public init() {}
+    public convenience init() { self.init(canOutput: Self.hasOutputDevice) }
+
+    init(canOutput: @escaping () -> Bool) { self.canOutput = canOutput }
+
+    private static func hasOutputDevice() -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout.size(ofValue: device))
+        return AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr
+            && device != kAudioObjectUnknown
+    }
 
     public func play(_ pcm: Data) {
         let n = pcm.count / 2
-        guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { return }
-        buf.frameLength = AVAudioFrameCount(n)
+        guard n > 0, pcm.count.isMultiple(of: 2), let count = AVAudioFrameCount(exactly: n),
+              let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count),
+              let dst = buf.floatChannelData?[0] else { return }
+        buf.frameLength = count
         var samples = [Int16](repeating: 0, count: n)
         _ = samples.withUnsafeMutableBytes { pcm.copyBytes(to: $0) }
-        let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
+        guard enqueue(buf) else { return }
         onLevel?(AudioLevel.level(samples))
-        if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
-            node.play()
-            started = true
-        }
-        node.scheduleBuffer(buf)
     }
 
-    /// Barge-in: drop whatever is still queued.
+    private func enqueue(_ buffer: AVAudioPCMBuffer) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if output?.engine.isRunning != true {
+            output = nil
+            guard canOutput() else { return false }
+            let engine = AVAudioEngine()
+            let node = AVAudioPlayerNode()
+            engine.attach(node)
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+            do { try engine.start() } catch { return false }
+            output = Output(engine: engine, node: node)
+        }
+        guard let output else { return false }
+        output.node.scheduleBuffer(buffer)
+        if !output.node.isPlaying { output.node.play() }
+        return true
+    }
+
+    /// Drop queued audio. Resume only on the next real packet.
     public func flush() {
-        guard started else { return }
-        node.stop()
-        node.play()
+        lock.lock()
+        defer { lock.unlock() }
+        output?.node.stop()
     }
 
     public func stop() {
-        guard started else { return }
-        node.stop()
-        engine.stop()
-        started = false
+        lock.lock()
+        defer { lock.unlock() }
+        output?.node.stop()
+        output?.engine.stop()
+        output = nil
     }
 }
