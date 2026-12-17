@@ -174,6 +174,8 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     steps: tuple[Intent, ...] = ()
+    operation: str = ""
+    query: str = ""
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
 
@@ -392,7 +394,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return [f"scroll {x} {y} {intent.dx} {dy}"]
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
-    if k in ("press", "browser", "edit", "window", "media"):
+    if k in ("browser_find", "named_window", "player", "press", "browser", "edit", "window", "media"):
         return ["press " + "+".join(intent.keys)]
     if k in ("type", "find_text"):
         return ["type " + quote(intent.text)]

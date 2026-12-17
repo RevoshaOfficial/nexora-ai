@@ -164,6 +164,25 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    def rule_check(self, cmd, held=()):
+        control = getattr(self, "local_control", None)
+        if control and control.kind == "player":
+            # This frame is only a carrier for an AX-only player request. No Space is posted.
+            from ..safety.gate import Verdict
+            if (self.s.owner and "assistant.localControls" in self.s.capabilities and not held and not self.reported_held()
+                    and cmd.verb == "press" and cmd.args["keys"] == ["space"]
+                    and control.operation in {"first","selected","pause","resume","full","skip"}):
+                return Verdict("allow", "verified YouTube player control only")
+            return Verdict("deny", "invalid player request")
+        if control and control.kind == "browser_find":
+            from ..safety.gate import Verdict
+            if (cmd.verb != "press" or cmd.args["keys"] != ["cmd", "f"] or held or self.reported_held()
+                    or not control.query.isprintable() or len(control.query) > 100):
+                return Verdict("deny", "invalid scoped Find request")
+            if check := self.text_rules(control.query):
+                return check
+        return super().rule_check(cmd, held)
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
@@ -181,7 +200,9 @@ class WireGate(SafetyGate):
         action = getattr(self, "window_action", None)
         if action == "pause" and cmd.args.get("keys") != ["space"]:
             action = None
-        if action:
+        if action and action.startswith("app:"):
+            what = "Close one window of " + action[4:]
+        elif action:
             what = {"kitty": "Close Kitty window", "front": "Close current window", "pause": "Pause media"}[action]
         approved = await s.request(
             key,
@@ -294,6 +315,13 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if control := getattr(self, "local_control", None):
+            if (not s.owner or s.target_app or s.private_capture or "assistant.localControls" not in s.capabilities
+                    or (control.keys and (cmd.verb != "press" or tuple(cmd.args["keys"]) != control.keys))
+                    or (not control.keys and (cmd.verb!="open" or cmd.args["text"] != control.text))):
+                return ExecResult(cmd, error="stale_target")
+            item["local_control"] = {"kind": control.kind, "op": control.operation,
+                                     "target": control.text, "query": control.query}
         if cmd.verb in ("press", "type") and (bundle := getattr(self, "browser_bundle", None)):
             item["browser_bundle"] = bundle
         if cmd.verb == "press" and (bundle := getattr(self, "edit_bundle", None)):
@@ -345,6 +373,8 @@ class WireSink(Executor):
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+        if getattr(self, "local_control", None):
+            self.verified_control = (reply.get("observed") or {}).get("verified") == "true"
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))

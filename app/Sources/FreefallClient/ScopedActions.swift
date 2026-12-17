@@ -14,21 +14,12 @@ extension Executor {
         if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run") }
         guard let app = Apps.frontmost, app.bundleIdentifier == bundle else { return refused }
         let ax = AXNode.application(pid: app.processIdentifier)
-        for attempt in 0..<8 {
-            guard active(), Apps.frontmost?.processIdentifier == app.processIdentifier else { return refused }
-            if let field = ax.focused, field.pid == app.processIdentifier,
-               ["AXTextField", "AXComboBox"].contains(field.role),
-               field.string(kAXSubroleAttribute) != "AXSecureTextField",
-               [field.title, field.label, field.string(kAXPlaceholderValueAttribute) ?? ""].contains(where: {
-                   ["find", "find in page", "find in page…", "find on page", "find in document"].contains($0.lowercased())
-               }), field.isSettable(kAXValueAttribute),
-               let current = ax.focused, CFEqual(current.element, field.element),
-               active(), field.set(kAXValueAttribute, query as CFString) {
-                return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now())
-            }
-            if attempt < 7 { usleep(20_000) }
-        }
-        return refused
+        guard active(), let window = Self.focusedWindow(app), let field = ax.focused,
+              Self.findField(field, window: window), field.isSettable(kAXValueAttribute),
+              let current = ax.focused, CFEqual(current.element, field.element),
+              Apps.frontmost?.processIdentifier == app.processIdentifier, active(),
+              field.set(kAXValueAttribute, query as CFString), field.value == query else { return refused }
+        return verified("ax-find")
     }
 
     func scopedAction(_ kind: String?, bundle: String, command: Command, areas: [CGRect] = [], active: () -> Bool) -> ExecOutcome {

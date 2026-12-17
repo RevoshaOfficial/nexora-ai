@@ -377,6 +377,14 @@ final class AppState: ObservableObject {
     @Published var wakeSeconds = 0
     @Published var wakeSpeaking = false
     @Published var assistantDetail = ""
+    @Published var wakeShortcut: Shortcut? = Shortcut("control+option+h") {
+        didSet {
+            if let wakeShortcut, let data = try? JSONEncoder().encode(wakeShortcut) {
+                defaults.set(data, forKey: "handsfreeShortcut")
+            } else { defaults.set(Data(), forKey: "handsfreeShortcut") }
+            shortcutsChanged?()
+        }
+    }
     @Published var wakeToken: String?
     @Published var wakeState = "off"
     private var wakeObservers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -415,6 +423,9 @@ final class AppState: ObservableObject {
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
          mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
+        if let data = store.data(forKey: "handsfreeShortcut") {
+            wakeShortcut = try? JSONDecoder().decode(Shortcut.self, from: data)
+        }
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
@@ -1002,6 +1013,7 @@ final class AppState: ObservableObject {
                 mic.stop()
                 if pillShowsMicState { overlay.model.set(state: .idle) }
             }
+            overlay.model.caption("Hands-free off", heard: "", stage: "MIC")
             wakeState = "off"
             wakeSeconds = 0
             wakeSpeaking = false
@@ -1070,6 +1082,7 @@ final class AppState: ObservableObject {
             }
             if pillShowsMicState { overlay.model.set(state: .listening) }
         }
+        if wakeState == "starting" { overlay.model.caption("Hands-free on", heard: "", stage: "MIC") }
         wakeSeconds = min(assistantPrefs.seconds, max(0, Int(data["seconds"] ?? "") ?? 0))
         if !wakeSpeaking && data["speaking"] == "yes" { overlay.model.caption("Listening…", heard: "", stage: "VOICE") }
         wakeSpeaking = data["speaking"] == "yes"

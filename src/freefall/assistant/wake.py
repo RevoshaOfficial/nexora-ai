@@ -17,7 +17,7 @@ from ..audio.utterance import clean_transcript, is_stop
 
 WINDOW = 15
 COMMAND = re.compile(
-    r"(?:(?:can|could|would) you )?(?:please )?(?:open|launch|switch to|bring up|pull up|fire up|take me to|start up|pop open|go|show|click|press|type|scroll|find|search|close|play|put on|listen to|download|save|pause|resume|thank you|thanks|toggle|turn|volume|mute|reload|refresh|undo|redo|minimi[sz]e|maximi[sz]e|snap|tile|full ?screen|skip|next|previous|page|clear|forget|highlight|same again|another|one more|do that again|reopen|restore|look up|google|new tab|next tab|previous tab|when I say|help|explain|work out|look at|select|copy|paste|zoom|move|research|repeat|again)\b",
+    r"(?:(?:can|could|would) you )?(?:please )?(?:open|launch|switch to|bring up|pull up|fire up|take me to|start up|pop open|go|show|click|press|type|scroll|find|search|close|play|put on|listen to|download|save|pause|resume|thank you|thanks|toggle|turn|volume|mute|reload|refresh|undo|redo|hide|unhide|exit|leave|bring|fill|quit|minimi[sz]e|maximi[sz]e|snap|tile|full ?screen|skip|next|previous|page|clear|forget|highlight|same again|another|one more|do that again|reopen|restore|look up|google|new tab|next tab|previous tab|when I say|help|explain|work out|look at|select|copy|paste|zoom|move|research|repeat|again)\b",
     re.I,
 )
 
@@ -32,6 +32,8 @@ def interpret(router, text, first):
     """A wake hit alone never authorizes a planner task."""
     clean = router.strip(text)
     key = clean.casefold().strip(" .!?,")
+    if re.fullmatch(r"(?:turn off|disable|stop) hands[ -]?free(?: mode)?", key):
+        return "disable"
     if key in ("that's enough", "that’s enough", "that is enough", "go to sleep", "stop listening"):
         return "sleep"
     if is_stop(clean):
@@ -326,6 +328,10 @@ class HandsFree:
         action = interpret(router, text, first)
         if action == "stop":
             await self.s.stop()
+            return False
+        if action == "disable":
+            await self.disable()
+            await self.s.assistant_notice("Hands-free off")
             return False
         if action == "sleep":
             self.window.reset()

@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
+    var wakeHotkey: Hotkey?
     var openHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
@@ -272,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Talk (hold), open the command box, and the optional extra stop
     /// shortcut, from Settings. Esc twice is separate (the input tap) and always on.
     func registerShortcuts() {
+        wakeHotkey = nil
         hotkey = nil
         stopHotkey = nil
         openHotkey = nil
@@ -300,6 +302,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             } else {
                 openProblem = CommandBox.openShortcutProblem(open: open, talk: c.talk, stop: c.stop,
                                                              systemHeld: false, registered: false)
+            }
+        }
+        if state.usesSpark, let wake = state.wakeShortcut {
+            if systemHolds(wake) || [c.open, c.stop, c.talk].contains(wake) {
+                taken.append(wake.display)
+            } else {
+                let w = Hotkey(id: 4, keyCode: UInt32(wake.keyCode), modifiers: wake.carbonModifiers,
+                               down: { [weak self] in
+                    guard let state = self?.state else { return }
+                    state.setHandsFree(state.wakeToken == nil)
+                }, up: {})
+                if w.registered { wakeHotkey = w } else { taken.append(wake.display) }
             }
         }
         state.openShortcutNote = openProblem

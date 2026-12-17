@@ -259,6 +259,7 @@ public final class ClientSession {
         var c = Freefall.capabilities
         if config.ownerToken != nil && overlay != nil { c.append("assistant.voiceAnswers") }
         c.append("assistant.closeClaude")
+        c.append("assistant.localControls")
         c.append("assistant.windowActions")
         c.append("assistant.youtube")
         c.append("assistant.browser")
@@ -1014,10 +1015,10 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         pendingWindow = nil
-        if let action = r.window_action, ["front", "kitty"].contains(action),
+        if let action = r.window_action, (["front", "kitty"].contains(action) || action.hasPrefix("app:")),
            let id = r.cmd_id, config.mode != .dryRun {
             let ticket = generation
-            guard config.targetApp == nil, let app = Executor.windowApp(action) else {
+            guard config.targetApp == nil, let app = executor.controlApp(action) else {
                 send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
                 overlay?.model.showError("No matching window")
                 return
@@ -1308,7 +1309,7 @@ public final class ClientSession {
         pendingWindow = nil
         // Snapshot screen geometry on the main thread. The serial input queue
         // must never synchronously wait on the main queue during Stop.
-        let areas: [CGRect] = cmd.scoped_kind == "window" ? NSScreen.screens.map { screen in
+        let areas: [CGRect] = cmd.scoped_kind == "window" || cmd.local_control != nil ? NSScreen.screens.map { screen in
             let area = screen.visibleFrame
             return CGRect(x: area.minX, y: CGDisplayBounds(CGMainDisplayID()).height - area.maxY,
                           width: area.width, height: area.height)
@@ -1316,6 +1317,16 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            if let control = cmd.local_control {
+                backend.localControl(control, command: command, approved: window, areas: areas, queue: self.work,
+                                     active: { self.generation == ticket }) { out in
+                    DispatchQueue.main.async {
+                        guard self.generation == ticket else { return }
+                        self.finish(cmd, out)
+                    }
+                }
+                return
+            }
             let out: ExecOutcome
             if let bundle = cmd.edit_bundle {
                 out = backend.scopedAction(cmd.scoped_kind, bundle: bundle, command: command, areas: areas,

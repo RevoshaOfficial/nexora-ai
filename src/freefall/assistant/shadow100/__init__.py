@@ -1,5 +1,6 @@
 """Optional, bounded, observation only. No executor, provider or transcript persistence."""
 from contextvars import ContextVar
+from functools import lru_cache
 import json
 import os
 import time
@@ -11,6 +12,11 @@ from .engine import Engine
 from .realtime import Policy
 
 sample = ContextVar("shadow_sample", default=None)
+
+
+@lru_cache(maxsize=2)
+def _policy(config, versions):
+    return Policy(Engine.load(config))
 
 
 def observe(text, pcm, started, handsfree, root=ROOT):
@@ -32,7 +38,8 @@ def observe(text, pcm, started, handsfree, root=ROOT):
             if rms_dbfs(pcm[max(0,end-960):end]) > -45:
                 speech = started - (len(pcm)-end)/48000
                 break
-        policy = Policy(Engine.load(root / "config"))
+        config = root / "config"
+        policy = _policy(config, tuple((config / file).stat().st_mtime_ns for file in ("applications.json", "aliases.json")))
         before = time.monotonic()
         result = policy.resolve(text)
         elapsed = time.monotonic()-before
