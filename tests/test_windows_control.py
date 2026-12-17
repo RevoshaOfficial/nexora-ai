@@ -44,6 +44,21 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
     asyncio.run(run())
 
 
+def test_control_port_closes_server_and_cleans_tmp_on_write_error(monkeypatch, tmp_path):
+    def failing_replace(_src, _dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(server.os, "replace", failing_replace)
+
+    async def run():
+        path = tmp_path / "control-1.json"
+        with pytest.raises(OSError, match="disk full"):
+            await server._start_windows_control(server.Hub(Config()), path)
+        assert not list(tmp_path.iterdir())
+
+    asyncio.run(run())
+
+
 def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
     async def run():
         async def handler(reader, writer):

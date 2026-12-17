@@ -242,20 +242,28 @@ class _WindowsControl:
         return False
 
 
-async def _start_windows_control(hub, path):
-    token = secrets.token_hex(32)
-    server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
-    path = Path(path)
+def _write_windows_endpoint(path: Path, port: int, token: str) -> None:
+    """Atomically write the Windows control endpoint JSON without blocking callers."""
     tmp = None
     try:
         fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
         tmp = Path(name)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
+            fh.write(json.dumps({"port": port, "token": token}))
         os.replace(tmp, path)
     except BaseException:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+        raise
+
+
+async def _start_windows_control(hub, path):
+    token = secrets.token_hex(32)
+    server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
+    path = Path(path)
+    try:
+        await asyncio.to_thread(_write_windows_endpoint, path, server.sockets[0].getsockname()[1], token)
+    except BaseException:
         server.close()
         await server.wait_closed()
         raise

@@ -238,7 +238,13 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
     (tmp_path / "app/build/FixtureApp.app").mkdir(parents=True)
     (tmp_path / "app/build/freefall-client").touch()
     monkeypatch.setattr(bench_live, "read_wav", lambda _path: (b"\x00\x00" * 480, 24000))
-    monkeypatch.setattr(bench_live.subprocess, "run", lambda *a, **k: None)
+    cleanup_calls = []
+
+    async def fake_exec(*args, **_kwargs):
+        cleanup_calls.append(args)
+        return StubProcess()
+
+    monkeypatch.setattr(bench_live.asyncio, "create_subprocess_exec", fake_exec)
     seen = []
 
     class FakeBench(bench_live.Bench):
@@ -277,6 +283,7 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
         ("planner", "headless", 2),
         ("planner", "overlay", 2),
     ]
+    assert cleanup_calls == [("pkill", "-x", "FixtureApp")]
     data = json.loads((tmp_path / "results.json").read_text())
     assert [(row["client"], row["runs"], row["verified"]) for row in data["summary"]] == [
         ("headless", 2, 2),
@@ -313,3 +320,26 @@ def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 2
+
+
+def test_fixture_up_runs_async_subprocesses_and_checks_open(monkeypatch, tmp_path):
+    calls = []
+
+    async def ok_exec(*args, **_kwargs):
+        calls.append(args)
+        return StubProcess()
+
+    monkeypatch.setattr(bench_live.asyncio, "create_subprocess_exec", ok_exec)
+    monkeypatch.setattr(bench_live.asyncio, "sleep", AsyncMock())
+    bench = make_bench(tmp_path)
+    monkeypatch.setattr(bench, "read_label", AsyncMock(return_value="Nothing opened"))
+
+    asyncio.run(bench.fixture_up())
+    assert calls == [("pkill", "-x", "FixtureApp"), ("open", "-g", "-n", str(tmp_path / "fixture"))]
+
+    async def failing_open(*args, **_kwargs):
+        return StubProcess(returncode=1 if args[0] == "open" else 0)
+
+    monkeypatch.setattr(bench_live.asyncio, "create_subprocess_exec", failing_open)
+    with pytest.raises(bench_live.subprocess.CalledProcessError):
+        asyncio.run(bench.fixture_up())
