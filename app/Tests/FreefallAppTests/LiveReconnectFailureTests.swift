@@ -1,8 +1,8 @@
 import Foundation
 import FreefallClient
-import FreefallCore
 import Testing
 @testable import FreefallApp
+@testable import FreefallCore
 
 /// Follow-up to the #435 port: a mode change reconnects Live, and if the
 /// brain then fails to start, Live must turn off and close the mic instead of
@@ -55,4 +55,37 @@ import Testing
     state.mode = .drive
 
     #expect(state.session != nil)  // replaced, not left closed
+}
+
+/// An Ask queued in Dry run must not auto-run after a switch to Drive: the
+/// pending entry carries the mode it was submitted under, and a mismatched
+/// session returns it to the Ask field to be resubmitted deliberately
+/// (#1837 review).
+@MainActor @Test func aQueuedAskFromAnotherModeReturnsToTheDraft() {
+    let state = onboardingState()
+    state.provider = "Local"
+    state.model = "qwen2.5vl:7b"
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+    state.driveConsent = true
+    state.mode = .dryRun
+    state.pendingText = [PendingText(text: "open Notes", mode: state.effectiveMode.rawValue)]
+
+    state.mode = .drive  // the switch before the session opened
+    let s = ClientSession(config: SessionConfig())
+    state.session = s
+    state.status = .connecting
+    state.wire(s)
+    s.events.connected(SessionCreated(session: "s1"))
+
+    #expect(state.draft == "open Notes")  // editable again, not sent under Drive
+    #expect(state.pendingText.isEmpty)
+
+    // Resubmitted under Drive, the next session sends it.
+    state.pendingText = [PendingText(text: state.draft, mode: state.effectiveMode.rawValue)]
+    state.draft = ""
+    let s2 = ClientSession(config: SessionConfig())
+    state.session = s2
+    state.wire(s2)
+    s2.events.connected(SessionCreated(session: "s2"))
+    #expect(state.pendingText.isEmpty && state.draft.isEmpty)
 }

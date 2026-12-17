@@ -41,9 +41,14 @@ struct TaskRecord: Identifiable, Codable, Equatable {
 struct PendingText: Equatable, ExpressibleByStringLiteral {
     var text: String
     var replay = false
-    init(text: String, replay: Bool = false) {
+    /// The mode the request was queued under ("" = internal, any session):
+    /// a mode change must not run a queued Ask under a stronger mode it was
+    /// never submitted to (dry-run queued, Drive executed — #1837 review).
+    var mode = ""
+    init(text: String, replay: Bool = false, mode: String = "") {
         self.text = text
         self.replay = replay
+        self.mode = mode
     }
     init(stringLiteral value: String) { self.init(text: value) }
 }
@@ -977,7 +982,19 @@ final class AppState: ObservableObject {
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            var held: [PendingText] = []
+            for p in queued {
+                if p.mode.isEmpty || p.mode == self.effectiveMode.rawValue {
+                    self.session?.sendText(p.text, replay: p.replay)
+                } else {
+                    held.append(p)
+                }
+            }
+            // Queued under another mode: back to the Ask field to be
+            // resubmitted deliberately — never auto-run stronger (#1837).
+            if let last = held.last {
+                if self.draft.isEmpty { self.draft = last.text } else { self.pendingText.append(contentsOf: held) }
+            }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -1045,7 +1062,7 @@ final class AppState: ObservableObject {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
-            pendingText.append(PendingText(text: t, replay: replay))
+            pendingText.append(PendingText(text: t, replay: replay, mode: effectiveMode.rawValue))
             if status != .connecting { connect() }
         }
         draft = ""
