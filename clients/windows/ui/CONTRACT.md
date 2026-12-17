@@ -171,8 +171,17 @@ Host to UI:
 | `confirmClosed` | `id` |
 
 Extra `state` fields: `consented` (bool); `speech`: {`ready` (bool),
-`installing` (bool), `progress` 0..1, `sizeMb`, `name`}; `sharesWith` (the
-provider's display name).
+`installing` (bool), `progress` 0..1, `sizeMb`, `name`} or null when this PC
+has no speech model to offer (the session is then typed); `sharesWith` (the
+provider's display name); `voiceSharesWith` ("" while speech is turned into
+text on this PC: the audio never leaves it); `target` (Background mode's app,
+or null).
+
+Voice: with the speech model ready, the microphone opens when the session is
+connected and closes on mute or at the end. Voice detection finds each
+utterance; while a session is open every utterance is a request (short noises
+are dropped, and the brain ignores what is not speech). Confirmations are
+answered with the buttons only, never by voice.
 
 ### Consent and focus rules
 

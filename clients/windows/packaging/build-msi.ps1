@@ -19,7 +19,7 @@
      python-build-standalone _asyncio.pyd and _overlapped.pyd were blocked).
      The build fails unless each one is validly signed by its exact expected
      signer (the PSF, or Microsoft for the two Visual C++ runtime DLLs).
-  3. The brain's dependencies from the hash lock scripts\brain-lock-windows.txt
+  3. The brain's dependencies from the hash lock scripts\brain-lock-windows.txt (x64; arm64: brain-lock-windows-arm64.txt)
      (--require-hashes --no-deps, wheels only, PyPI only, no pip config), then
      the brain built offline from this checkout, by a host Python of the same
      minor version (the embeddable one has no pip).
@@ -218,13 +218,17 @@ if ($HostMinor -ne $Want) { throw "the host Python is $HostMinor; it must be $Wa
 # report must hold exact pins only. The brain itself is then built offline
 # with the setuptools the lock installed into a throwaway build venv
 # (--no-build-isolation --no-index), so nothing unhashed is downloaded.
-$Lock = Join-Path $Root "scripts\brain-lock-windows.txt"
+# x64 ships the local-stt extra (speech on the PC once a model is
+# downloaded); arm64 has its own lock without it: onnxruntime has no
+# win_arm64 wheel for its pin.
+$LockTarget = if ($Arch -eq "arm64") { "windows-arm64" } else { "windows" }
+$Lock = Join-Path $Root "scripts\brain-lock-$LockTarget.txt"
 $LockTool = Join-Path $Root "scripts\brain_lock.py"
 Get-ChildItem env: | Where-Object { $_.Name -like "PIP_*" } | ForEach-Object { Remove-Item -LiteralPath "env:$($_.Name)" }
 $env:PIP_CONFIG_FILE = "nul"  # os.devnull on Windows: pip reads no config file
 $env:PIP_NO_INPUT = "1"
-& $HostPython -I $LockTool check-lock --target windows
-if ($LASTEXITCODE -ne 0) { throw "scripts\brain-lock-windows.txt does not match pyproject.toml" }
+& $HostPython -I $LockTool check-lock --target $LockTarget
+if ($LASTEXITCODE -ne 0) { throw "scripts\brain-lock-$LockTarget.txt does not match pyproject.toml" }
 $BuildVenv = Join-Path $Out "build-venv"
 if (Test-Path -LiteralPath $BuildVenv) { Remove-Item -LiteralPath $BuildVenv -Recurse -Force }
 & $HostPython -I -m venv $BuildVenv
@@ -245,7 +249,7 @@ $Report = Join-Path $Out "pip-report.json"
 # lock serves both.
 & $Pip @Common @Locked --platform $T.Wheel --target $SitePackages --report $Report
 if ($LASTEXITCODE -ne 0) { throw "pip could not install the locked wheels" }
-& $HostPython -I $LockTool check-report --target windows --report $Report
+& $HostPython -I $LockTool check-report --target $LockTarget --report $Report
 if ($LASTEXITCODE -ne 0) { throw "pip installed something that is not an exact pin" }
 & $Pip @Common --target $SitePackages --no-build-isolation --no-index $Root
 if ($LASTEXITCODE -ne 0) { throw "pip install of the brain failed" }

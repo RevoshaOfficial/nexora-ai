@@ -106,7 +106,8 @@ function render(next) {
   $('sharing').textContent = /^(demo|offline)/i.test(state.provider)
     ? 'In the offline demo, screenshots, typed requests and voice transcripts stay on this PC.'
     : 'During a session, Freefall sends screenshots, typed requests and transcripts of what you say to ' +
-    (state.sharesWith || state.provider || 'your chosen provider') + '.';
+    (state.sharesWith || state.provider || 'your chosen provider') + '.' +
+    (state.speech && !state.voiceSharesWith ? ' Your voice is turned into text on this PC: the audio never leaves it.' : '');
   renderSpeech();
   $('update').hidden = !state.update;
   $('update').firstElementChild.textContent = state.update ? 'Freefall ' + state.update.version + ' is ready' : '';

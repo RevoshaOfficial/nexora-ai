@@ -117,7 +117,9 @@ def test_every_signature_mismatch_is_listed_before_failing():
 
 
 def test_dependencies_install_from_the_windows_hash_lock():
-    assert "& $HostPython -I $LockTool check-lock --target windows" in SCRIPT
+    assert '$LockTarget = if ($Arch -eq "arm64") { "windows-arm64" } else { "windows" }' in SCRIPT
+    assert '$Lock = Join-Path $Root "scripts\\brain-lock-$LockTarget.txt"' in SCRIPT
+    assert "& $HostPython -I $LockTool check-lock --target $LockTarget" in SCRIPT
     assert '$env:PIP_CONFIG_FILE = "nul"' in SCRIPT and 'Name -like "PIP_*"' in SCRIPT
     assert '"--no-deps"' in SCRIPT
     assert (
@@ -126,7 +128,7 @@ def test_dependencies_install_from_the_windows_hash_lock():
     )
     # The shipped copy gets the MSI architecture's wheels, whatever the build machine is.
     assert "& $Pip @Common @Locked --platform $T.Wheel --target $SitePackages --report $Report" in SCRIPT
-    assert "check-report --target windows --report $Report" in SCRIPT
+    assert "check-report --target $LockTarget --report $Report" in SCRIPT
     assert "--no-build-isolation --no-index $Root" in SCRIPT
     # Nothing installs from an unhashed resolution any more.
     assert "--only-binary=:all: $Root" not in SCRIPT
@@ -169,7 +171,15 @@ def test_the_windows_lock_matches_the_pins_with_pywin32_and_without_mac_packages
     pins = lock_tool.check_target_lock("windows")  # raises on any difference
     lock = lock_tool.parse_lock(lock_tool.WINDOWS_LOCK.read_text())
     assert set(lock) == set(pins) and lock["pywin32"][0] == "312" and "setuptools" in lock
-    assert not any(n.startswith("pyobjc") for n in lock) and "onnxruntime" not in lock
+    assert not any(n.startswith("pyobjc") for n in lock)
+    # x64 transcribes on the PC (the local-stt extra, with humanfriendly's
+    # Windows requirement); arm64 has no onnxruntime wheel, so it types.
+    assert {"onnxruntime", "onnx-asr", "numpy", "pyreadline3"} <= set(lock)
+    arm = lock_tool.check_target_lock("windows-arm64")
+    arm_lock = lock_tool.parse_lock(lock_tool.WINDOWS_ARM64_LOCK.read_text(), lock_tool.WINDOWS_ARM64_LOCK.name)
+    assert set(arm_lock) == set(arm) and "pywin32" in arm_lock
+    assert not {"onnxruntime", "onnx-asr", "numpy"} & set(arm_lock)
+    assert set(arm_lock) < set(lock)
 
 
 def test_markers_are_evaluated_strictly(lock_tool):

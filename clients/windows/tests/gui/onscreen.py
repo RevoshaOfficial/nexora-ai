@@ -306,6 +306,53 @@ def brains_left() -> list[str]:
     return [x for x in out.splitlines() if "freefall.cli" in x and " serve" in x]
 
 
+def speak_wav(text: str, path: Path) -> bool:
+    """`text` spoken by a Windows voice into a 24 kHz mono WAV: speech for the
+    session without recording anyone (no microphone is used)."""
+    script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000, "
+        "[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); "
+        f"$s.SetOutputToWaveFile('{path}', $f); $s.Rate = -1; $s.Speak('{text}'); $s.Dispose()"
+    )
+    r = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=60
+    )
+    if r.returncode != 0:
+        print("     " + (r.stderr or r.stdout).strip()[-400:])
+    return path.exists() and path.stat().st_size > 20_000
+
+
+def speech(app: App) -> bool:
+    """The speech model: offered with its size, downloaded only on a click in
+    the panel, with progress, then voice is on. Returns whether it is ready."""
+    st = app.state()
+    sp = st.get("speech") or {}
+    check(sp.get("sizeMb") == 671 and sp.get("name") == "Parakeet v3", f"the speech model is offered ({sp})")
+    check(sp.get("ready") is False and st.get("voice") is False, "voice is off until the model is downloaded")
+    app.inject({"type": "installSpeech", "_from": "overlay"})
+    time.sleep(2.0)
+    check(not (app.state().get("speech") or {}).get("installing"), "the drop cannot start the download")
+    app.inject({"type": "installSpeech"})
+    going = app.wait_for(
+        lambda m: m.get("type") == "state" and (m.get("speech") or {}).get("progress", 0) > 0.05,
+        "the download reports progress",
+        300,
+    )
+    check(going is not None and going["speech"].get("installing") is True, "the download shows its progress")
+    app.shot("09b-speech-download")
+    ready = app.wait_for(
+        lambda m: m.get("type") == "state" and (m.get("speech") or {}).get("ready") is True,
+        "the speech model is ready",
+        1800,
+    )
+    check(ready is not None and ready.get("voice") is True, "after the download, voice is on")
+    folder = app.home / "local" / "Freefall" / "models"
+    check(folder.is_dir() and any(folder.rglob("*.onnx")), "the model is kept under %LOCALAPPDATA%\\Freefall\\models")
+    return ready is not None
+
+
 def session(app: App) -> None:
     """The live session with the floating drop, in Drive, against Notepad."""
     st = lambda: app.state()  # noqa: E731
@@ -318,6 +365,8 @@ def session(app: App) -> None:
     app.inject({"type": "giveConsent", "_from": "overlay"})
     time.sleep(1.5)
     check(st().get("consented") is False, "giveConsent from the drop does not count")
+    # The consent screen offers the speech model; the user downloads it.
+    voice = speech(app)
     app.inject({"type": "giveConsent"})
     app.wait_for(lambda m: m.get("type") == "state" and m.get("consented") is True, "consent recorded", 15)
     time.sleep(1.0)
@@ -340,9 +389,22 @@ def session(app: App) -> None:
     time.sleep(1.0)
     app.overlay_shot("10-drop-listening")
 
-    # "open notepad": the launcher, no model needed.
-    app.inject({"type": "sessionText", "text": "open notepad", "_from": "overlay"})
-    app.wait_overlay(sess("thinking"), "open notepad: thinking", 20)
+    # "Open Notepad", spoken: a Windows voice in a WAV file goes through the
+    # voice detector and the local speech model, then the app launcher.
+    wav = app.home / "open-notepad.wav"
+    spoken = voice and speak_wav("Open Notepad.", wav)
+    check(spoken, "a Windows voice spoke the request into a WAV file")
+    if spoken:
+        app.inject({"type": "_wav", "path": str(wav)})
+        hearing = app.wait_overlay(sess("hearing"), "the drop hears speech", 20)
+        check(hearing is not None, "the voice detector found the utterance")
+        heard = app.wait_overlay(lambda m: m.get("type") == "heard", "the drop shows what it heard", 60)
+        check("notepad" in str((heard or {}).get("text")).lower(), f"speech to text on this PC heard it ({heard})")
+        app.overlay_shot("10b-drop-heard")
+    else:
+        # Typed instead, so the rest of the session is still tested.
+        app.inject({"type": "sessionText", "text": "open notepad", "_from": "overlay"})
+        app.wait_overlay(sess("thinking"), "open notepad: thinking", 20)
     notepad = 0
     end = time.monotonic() + 30
     while time.monotonic() < end and not notepad:
@@ -354,6 +416,8 @@ def session(app: App) -> None:
     if latency.exists():
         print("     " + latency.read_text("utf-8").strip().replace("\n", "\n     "))
     check(latency.exists() and "first action" in latency.read_text("utf-8"), "latency to the first action noted")
+    if spoken:
+        check("end of speech to first action" in latency.read_text("utf-8"), "latency from the end of speech noted")
     time.sleep(1.5)
 
     # "type ...": Drive types into Notepad (the user clicks into it first).

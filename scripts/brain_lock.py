@@ -1,9 +1,14 @@
 """The Windows brain's hash lock: every wheel the MSI installs, pinned and hashed.
 
-    python3 scripts/brain_lock.py lock                          regenerate scripts/brain-lock-windows.txt (needs uv)
+    python3 scripts/brain_lock.py lock                          regenerate scripts/brain-lock-windows*.txt (needs uv)
     python  scripts/brain_lock.py check-lock   --target windows  the lock matches the pins (build-msi.ps1)
     python  scripts/brain_lock.py check-report --target windows --report FILE
                                                                 pip installed exact pins only (build-msi.ps1)
+
+Two targets: `windows` (x64) ships the local-stt extra, so speech can be
+transcribed on the PC once the user downloads a model; `windows-arm64` leaves
+it out, because onnxruntime publishes no win_arm64 wheel for its pin (there,
+a session is typed).
 
 The brain's dependencies are the exact pins in pyproject.toml, installed from
 scripts/brain-lock-windows.txt with --require-hashes --no-deps from PyPI only;
@@ -22,6 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS_LOCK = ROOT / "scripts" / "brain-lock-windows.txt"
+WINDOWS_ARM64_LOCK = ROOT / "scripts" / "brain-lock-windows-arm64.txt"
 WINDOWS_PY_MINOR = "3.13"
 INDEX_URL = "https://pypi.org/simple"
 # What the installed brain never runs (build-msi.ps1 leaves these out).
@@ -137,7 +143,8 @@ def check_lock(lock: dict[str, tuple[str, list[str]]], pins: dict[str, str], nam
 # Each hash lock: file, uv's --python-platform, sys.platform for the markers,
 # the extras it ships, and the Python minor version it installs into.
 TARGETS = {
-    "windows": (WINDOWS_LOCK, "x86_64-pc-windows-msvc", "win32", (), WINDOWS_PY_MINOR),
+    "windows": (WINDOWS_LOCK, "x86_64-pc-windows-msvc", "win32", ("local-stt",), WINDOWS_PY_MINOR),
+    "windows-arm64": (WINDOWS_ARM64_LOCK, "aarch64-pc-windows-msvc", "win32", (), WINDOWS_PY_MINOR),
 }
 
 

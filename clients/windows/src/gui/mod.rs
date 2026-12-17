@@ -10,9 +10,11 @@
 
 pub mod host;
 pub mod launch;
+pub mod mic;
 pub mod overlay;
 pub mod owner;
 pub mod proc;
+pub mod voice;
 pub mod web;
 
 use std::cell::{Cell, RefCell};
@@ -79,6 +81,9 @@ enum Input {
     Target(Option<Target>),
     /// Ctrl+Space.
     Hotkey,
+    /// Debug builds: speak this WAV file into the live session.
+    #[cfg(debug_assertions)]
+    Wav(std::path::PathBuf),
 }
 
 thread_local! {
@@ -130,6 +135,8 @@ fn pump() {
                     Input::Shown(reason) => host.shown(reason),
                     Input::Target(t) => host.set_target(t),
                     Input::Hotkey => host.hotkey(),
+                    #[cfg(debug_assertions)]
+                    Input::Wav(path) => host.test_wav(&path),
                 }
             }
             host.take_actions()
@@ -772,6 +779,12 @@ mod test_hook {
             match v.get("type").and_then(|t| t.as_str()) {
                 // Ctrl+Space without pressing it.
                 Some("_hotkey") => push(Input::Hotkey),
+                // Speech without a microphone: a WAV file into the voice detector.
+                Some("_wav") => {
+                    if let Some(path) = v.get("path").and_then(|p| p.as_str()) {
+                        push(Input::Wav(PathBuf::from(path)));
+                    }
+                }
                 // Screenshots of the drop: capture exclusion off, then on.
                 Some("_capturable") => {
                     let on = v.get("on").and_then(|o| o.as_bool()).unwrap_or(false);

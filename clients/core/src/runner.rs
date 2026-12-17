@@ -320,6 +320,11 @@ pub enum SessionInput {
     /// A request, typed or transcribed: a new task, a follow-up, or a
     /// redirect of the running one (the brain stops it and starts this).
     Text(String),
+    /// Part of a spoken request (PCM16 24 kHz mono), sent as it is heard.
+    Audio(Vec<i16>),
+    /// The spoken request ended: the brain transcribes it and takes it like
+    /// a typed one (a stop word stops the task).
+    AudioEnd,
     /// Stop the running task; the session stays open.
     StopTask,
     /// End the session.
@@ -419,6 +424,15 @@ fn session_loop<T: Transport>(
                     c.capture_once()?;
                     last_frame = Instant::now();
                     c.send_text(&text)?;
+                    events(RunEvent::Submitted);
+                    active = true;
+                    acted = false;
+                }
+                SessionInput::Audio(pcm) => c.send_audio(&pcm)?,
+                SessionInput::AudioEnd => {
+                    c.capture_once()?;
+                    last_frame = Instant::now();
+                    c.audio_end()?;
                     events(RunEvent::Submitted);
                     active = true;
                     acted = false;
@@ -696,6 +710,8 @@ mod tests {
         let mut inputs = vec![
             SessionInput::End,
             SessionInput::StopTask,
+            SessionInput::AudioEnd,
+            SessionInput::Audio(vec![1, -2, 3]),
             SessionInput::Text("open notepad".into()),
         ];
         let mut got = Vec::new();
@@ -716,13 +732,26 @@ mod tests {
             ok: true,
             error: None
         }));
-        // Everything the client sent, text only (frames are binary).
+        // Everything the client sent: messages, and the audio among the frames.
         let mut sent: Vec<Value> = Vec::new();
+        let mut audio = Vec::new();
         while let Ok(Some(m)) = brain.recv(Duration::from_millis(10)) {
-            if let crate::transport::Incoming::Text(t) = m {
-                sent.push(serde_json::from_str(&t).unwrap());
+            match m {
+                crate::transport::Incoming::Text(t) => sent.push(serde_json::from_str(&t).unwrap()),
+                crate::transport::Incoming::Binary(b) => {
+                    let (kind, _, seq, payload) = crate::media::decode(&b).unwrap();
+                    if kind == crate::media::MediaKind::AudioIn {
+                        audio.push((seq, payload.to_vec()));
+                    }
+                }
+                crate::transport::Incoming::Closed => break,
             }
         }
+        assert_eq!(
+            audio,
+            [(1, vec![1, 0, 0xfe, 0xff, 3, 0])],
+            "PCM16 little endian, its own sequence"
+        );
         let kinds: Vec<&str> = sent.iter().filter_map(|m| m["type"].as_str()).collect();
         let create = &sent[0]["data"];
         assert_eq!(create["confirmations"], json!(true));
@@ -732,6 +761,15 @@ mod tests {
         assert_eq!(reply["data"]["approved"], json!(false));
         assert!(kinds.contains(&ev::INPUT_TEXT_APPEND));
         assert!(kinds.contains(&ev::INPUT_NACK), "StopTask tells the brain: {kinds:?}");
+        assert!(
+            kinds.contains(&ev::INPUT_AUDIO_END),
+            "the spoken request ends: {kinds:?}"
+        );
+        assert_eq!(
+            got.iter().filter(|e| **e == RunEvent::Submitted).count(),
+            2,
+            "typed and spoken"
+        );
     }
 
     #[test]

@@ -17,12 +17,13 @@ use freefall_client_core::runner::{
 };
 use freefall_client_core::session::ConfirmHook;
 
-use crate::app::brain::{self, KeyInfo, PythonSource, UpdateCheck};
+use crate::app::brain::{self, KeyInfo, PythonSource, SpeechLine, SpeechStatus, UpdateCheck};
 use crate::app::bridge::{self, HostMsg, State, UiMsg, Update};
 use crate::app::settings::Settings;
 use crate::app::steps::Steps;
 use crate::gui::owner::{self, Owner};
 use crate::gui::proc;
+use crate::gui::voice::Voice;
 
 /// Confirmations shown to the user, by id, with their answer once given. The
 /// session polls it (the connection keeps being read meanwhile); no answer
@@ -59,8 +60,24 @@ pub enum Event {
         summary: String,
     },
     ConfirmClosed(String),
-    /// From a request to the agent's first action, in milliseconds.
-    Latency(u64),
+    /// From a request to the agent's first action, in milliseconds;
+    /// `spoken`: the request was an utterance (the time counts from the end
+    /// of the voice detector's wait for quiet).
+    Latency {
+        ms: u64,
+        spoken: bool,
+    },
+    /// The session is connected: the microphone may open.
+    SessionReady(u64),
+    /// The voice detector found someone speaking.
+    Hearing,
+    /// The microphone level for the drop's meter, 0..1.
+    Level(f64),
+    /// What `speech-model status` said.
+    Speech(SpeechStatus),
+    /// A line of the speech model's download; `None` when it ended with
+    /// neither "ready" nor an error of its own.
+    SpeechInstall(Option<SpeechLine>),
     /// The live session could not start or broke off.
     SessionFailed(String),
     SessionEnded(u64),
@@ -105,6 +122,8 @@ struct Task {
 struct Live {
     id: u64,
     inbox: Sender<SessionInput>,
+    /// With the speech model: the microphone and the voice detector.
+    voice: Option<Voice>,
 }
 
 /// The app that was in front before Freefall: Background mode works in it.
@@ -142,6 +161,12 @@ pub struct Host {
     confirms: Confirms,
     /// Where the app notes what it measured (latency), next to brain.log.
     app_log: PathBuf,
+    /// The speech model's folder (FREEFALL_MODELS_DIR for the brain).
+    models_dir: PathBuf,
+    /// The download, while it runs: set to cancel it.
+    installing: Option<Arc<AtomicBool>>,
+    /// The user muted the drop: the microphone stays closed.
+    muted: bool,
 }
 
 impl Host {
@@ -154,9 +179,9 @@ impl Host {
             mode: settings.mode.clone(),
             consented: settings.consented,
             version,
-            // No speech model in this build yet: the session is typed.
+            // Until `speech-model status` answers: typed.
             voice: false,
-            speech: Some(bridge::Speech::default()),
+            speech: None,
             ..State::default()
         };
         let mut host = Host {
@@ -181,9 +206,13 @@ impl Host {
             next_live: 1,
             confirms: Arc::new(Mutex::new(HashMap::new())),
             app_log: data_dir.join("logs").join("app.log"),
+            models_dir: data_dir.join(brain::MODELS_DIR),
+            installing: None,
+            muted: false,
         };
         host.refresh_keys(true);
         host.check_update();
+        host.check_speech();
         host
     }
 
@@ -213,7 +242,7 @@ impl Host {
     fn session_status(&self) -> HostMsg {
         HostMsg::Session {
             status: if self.live.is_some() { "listening" } else { "off" }.into(),
-            muted: false,
+            muted: self.muted,
             detail: None,
         }
     }
@@ -285,6 +314,8 @@ impl Host {
             UiMsg::EndSession => self.end_session(),
             UiMsg::SessionText { text } => self.session_text(text),
             UiMsg::Confirm { id, allow } => self.answer(&id, allow),
+            UiMsg::InstallSpeech => self.install_speech(),
+            UiMsg::Mute { on } => self.mute(on),
             _ => {}
         }
     }
@@ -305,6 +336,7 @@ impl Host {
             UiMsg::EndSession => self.end_session(),
             UiMsg::SessionText { text } => self.session_text(text),
             UiMsg::Confirm { id, allow } => self.answer(&id, allow),
+            UiMsg::Mute { on } => self.mute(on),
             _ => {}
         }
     }
@@ -351,12 +383,13 @@ impl Host {
         let id = self.next_live;
         self.next_live += 1;
         let (tx, rx) = mpsc::channel();
-        self.live = Some(Live { id, inbox: tx });
+        let voice = self.state.voice.then(|| Voice::new(tx.clone(), self.wake.clone()));
+        self.live = Some(Live { id, inbox: tx, voice });
         self.out.push(Action::Hide);
         self.out.push(Action::OverlayShow);
         self.post_overlay(HostMsg::Session {
             status: "starting".into(),
-            muted: false,
+            muted: self.muted,
             detail: None,
         });
         let wake = self.wake.clone();
@@ -366,7 +399,11 @@ impl Host {
     }
 
     fn end_session(&mut self) {
-        if let Some(live) = &self.live {
+        if let Some(live) = &mut self.live {
+            // The microphone closes first: nothing is heard after the end.
+            if let Some(v) = &mut live.voice {
+                v.stop();
+            }
             let _ = live.inbox.send(SessionInput::End);
         }
         // Waiting confirmations end as a no.
@@ -383,6 +420,183 @@ impl Host {
         let Some(live) = &self.live else { return };
         if live.inbox.send(SessionInput::Text(text.clone())).is_ok() {
             self.post_overlay(HostMsg::Heard { text, is_final: true });
+        }
+    }
+
+    /// Mute: the microphone closes (what was being said is still sent);
+    /// unmute opens it again.
+    fn mute(&mut self, on: bool) {
+        self.muted = on;
+        if let Some(v) = self.live.as_mut().and_then(|l| l.voice.as_mut()) {
+            if on {
+                v.stop();
+            } else {
+                self.open_mic();
+            }
+        }
+        let status = self.session_status();
+        self.post_overlay(status);
+    }
+
+    /// Open the session's microphone, unless muted; says on the drop when
+    /// there is none (the session is then typed).
+    fn open_mic(&mut self) {
+        if self.muted {
+            return;
+        }
+        let Some(v) = self.live.as_mut().and_then(|l| l.voice.as_mut()) else {
+            return;
+        };
+        if let Err(e) = v.listen() {
+            note(&self.app_log, &format!("microphone: {e:?}"));
+            self.post_overlay(HostMsg::Session {
+                status: "listening".into(),
+                muted: false,
+                detail: Some(e.text()),
+            });
+        }
+    }
+
+    // ------------------------------------------------------------- speech
+    fn speech_cmd(&self, action: &str) -> brain::PyCommand {
+        let mut cmd = self.py.speech(action);
+        cmd.env
+            .push((brain::MODELS_ENV.into(), self.models_dir.to_string_lossy().into_owned()));
+        cmd
+    }
+
+    fn check_speech(&mut self) {
+        let cmd = self.speech_cmd("status");
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let out = proc::run(&cmd, None, Duration::from_secs(60));
+            let status = out
+                .map(|o| brain::speech_status(&o.stdout))
+                .unwrap_or(SpeechStatus::Unsupported);
+            wake.send(Event::Speech(status));
+        });
+    }
+
+    fn on_speech_status(&mut self, status: SpeechStatus) {
+        let offered = || bridge::Speech {
+            ready: false,
+            installing: false,
+            progress: 0.0,
+            size_mb: brain::SPEECH_SIZE_MB,
+            name: brain::SPEECH_NAME.into(),
+        };
+        let (speech, voice) = match status {
+            SpeechStatus::Ready => (
+                Some(bridge::Speech {
+                    ready: true,
+                    progress: 1.0,
+                    ..offered()
+                }),
+                true,
+            ),
+            SpeechStatus::Missing => (Some(offered()), false),
+            // No speech on this PC (ARM64): nothing to offer, the session is typed.
+            SpeechStatus::Unsupported => (None, false),
+        };
+        if self.installing.is_none() && (speech != self.state.speech || voice != self.state.voice) {
+            self.state.speech = speech;
+            self.state.voice = voice;
+            self.send_state();
+        }
+    }
+
+    /// Download the speech model, only when the user clicks (panel).
+    fn install_speech(&mut self) {
+        if self.state.speech.is_none() {
+            return self.notice(
+                "error",
+                "Voice input is not available on this PC. You can type instead.",
+            );
+        }
+        let Some(speech) = &mut self.state.speech else { return };
+        if speech.ready || self.installing.is_some() {
+            return;
+        }
+        speech.installing = true;
+        speech.progress = 0.0;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.installing = Some(cancel.clone());
+        self.send_state();
+        let cmd = self.speech_cmd("install");
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let mut ended = false;
+            let result = proc::stream(&cmd, &cancel, Duration::from_secs(90 * 60), |line| {
+                if let Some(l) = brain::speech_line(line) {
+                    ended |= !matches!(l, SpeechLine::Progress(_));
+                    wake.send(Event::SpeechInstall(Some(l)));
+                }
+            });
+            if !ended {
+                wake.send(Event::SpeechInstall(match result {
+                    Err(e) if e != "stopped" => Some(SpeechLine::Error(format!("The download stopped: {e}"))),
+                    _ => None,
+                }));
+            }
+        });
+    }
+
+    fn on_speech_install(&mut self, line: Option<SpeechLine>) {
+        let Some(speech) = &mut self.state.speech else { return };
+        let done = !matches!(line, Some(SpeechLine::Progress(_)));
+        let mut notice = None;
+        match line {
+            Some(SpeechLine::Progress(p)) => {
+                if (p - speech.progress).abs() < 0.01 {
+                    return;
+                }
+                speech.progress = p;
+            }
+            Some(SpeechLine::Ready) => {
+                speech.ready = true;
+                speech.installing = false;
+                speech.progress = 1.0;
+                notice = Some(("info", "Voice input is ready.".to_string()));
+            }
+            Some(SpeechLine::Error(why)) => {
+                speech.installing = false;
+                speech.progress = 0.0;
+                notice = Some(("error", why));
+            }
+            None => {
+                speech.installing = false;
+                speech.progress = 0.0;
+            }
+        }
+        let ready = speech.ready;
+        if done {
+            self.installing = None;
+        }
+        if let Some((level, text)) = notice {
+            self.notice(level, text);
+        }
+        if ready && !self.state.voice {
+            self.state.voice = true;
+            // A session already open by typing starts listening now.
+            if let Some(live) = &mut self.live
+                && live.voice.is_none()
+            {
+                live.voice = Some(Voice::new(live.inbox.clone(), self.wake.clone()));
+                self.open_mic();
+            }
+        }
+        self.send_state();
+    }
+
+    /// Debug builds: the on-screen tests speak through a WAV file.
+    #[cfg(debug_assertions)]
+    pub fn test_wav(&mut self, path: &Path) {
+        let result = match self.live.as_mut().and_then(|l| l.voice.as_mut()) {
+            Some(v) => v.play_wav(path),
+            None => Err("no live session with voice".into()),
+        };
+        if let Err(e) = result {
+            note(&self.app_log, &format!("test wav: {e}"));
         }
     }
 
@@ -484,7 +698,13 @@ impl Host {
         self.state.brain = "starting".into();
         self.state.detail.clear();
         self.send_state();
-        let mut cmd = self.py.brain(self.settings.demo);
+        // Speech is always turned into text on this PC, never by a cloud
+        // service. The model is named even before it is downloaded: the brain
+        // loads it at the first utterance, so a download needs no restart
+        // (and where it cannot run, as on ARM64, voice is simply off).
+        let mut cmd = self.py.brain_with(self.settings.demo, Some(brain::SPEECH_MODEL));
+        cmd.env
+            .push((brain::MODELS_ENV.into(), self.models_dir.to_string_lossy().into_owned()));
         // A fresh owner token for the brain we may start: it then serves
         // this app only, and only this app may turn on Drive.
         let owner = match Owner::new() {
@@ -698,23 +918,62 @@ impl Host {
                 }
             }
             Event::Session(msgs) => {
-                for m in msgs {
+                for mut m in msgs {
+                    if let HostMsg::Session { muted, .. } = &mut m {
+                        *muted = self.muted;
+                    }
                     self.post_overlay(m);
                 }
             }
+            Event::SessionReady(id) => {
+                if self.live.as_ref().is_some_and(|l| l.id == id) {
+                    self.open_mic();
+                }
+            }
+            Event::Hearing => {
+                if self.live.as_ref().is_some_and(|l| l.voice.is_some()) {
+                    self.post_overlay(HostMsg::Session {
+                        status: "hearing".into(),
+                        muted: self.muted,
+                        detail: None,
+                    });
+                }
+            }
+            Event::Level(value) => {
+                if self.live.is_some() {
+                    self.post_overlay(HostMsg::Level { value });
+                }
+            }
+            Event::Speech(status) => self.on_speech_status(status),
+            Event::SpeechInstall(line) => self.on_speech_install(line),
             Event::Confirm { id, summary } => {
                 self.out.push(Action::OverlayShow);
                 self.post_overlay(HostMsg::ConfirmRequest { id, summary });
             }
             Event::ConfirmClosed(id) => self.post_overlay(HostMsg::ConfirmClosed { id }),
-            Event::Latency(ms) => note(&self.app_log, &format!("latency: request to first action {ms} ms")),
+            Event::Latency { ms, spoken } => note(
+                &self.app_log,
+                &if spoken {
+                    format!(
+                        "latency: end of speech to first action {} ms (voice detection {} ms, then {ms} ms)",
+                        ms + u64::from(crate::app::vad::END_SILENCE_MS),
+                        crate::app::vad::END_SILENCE_MS
+                    )
+                } else {
+                    format!("latency: request to first action {ms} ms")
+                },
+            ),
             Event::SessionFailed(why) => {
                 self.notice("error", why);
                 self.out.push(Action::Show { focus: Some(None) });
             }
             Event::SessionEnded(id) => {
                 if self.live.as_ref().is_some_and(|l| l.id == id) {
-                    self.live = None;
+                    if let Some(mut live) = self.live.take()
+                        && let Some(v) = &mut live.voice
+                    {
+                        v.stop();
+                    }
                     if let Ok(mut c) = self.confirms.lock() {
                         c.clear();
                     }
@@ -734,6 +993,9 @@ impl Host {
             t.stop.store(true, Ordering::SeqCst);
         }
         self.end_session();
+        if let Some(cancel) = self.installing.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
         self.stop_brain();
         self.quitting = true;
         self.out.push(Action::Quit);
@@ -896,6 +1158,9 @@ fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms:
         let (nonce, proof) = owner.prove()?;
         let check = owner.clone();
         let asked_nonce = nonce.clone();
+        // Whether the last request was spoken (an utterance) or typed.
+        let spoken = Arc::new(AtomicBool::new(false));
+        let spoke = spoken.clone();
         let opts = SessionOptions {
             brain: DEFAULT_BRAIN_URL.into(),
             mode: Mode::Drive,
@@ -908,7 +1173,14 @@ fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms:
         let hooks = SessionHooks {
             user_events: Box::new(move || monitor.drain()),
             inbox: Box::new(move || match inbox.try_recv() {
-                Ok(input) => Some(input),
+                Ok(input) => {
+                    match &input {
+                        SessionInput::AudioEnd => spoke.store(true, Ordering::SeqCst),
+                        SessionInput::Text(_) => spoke.store(false, Ordering::SeqCst),
+                        _ => {}
+                    }
+                    Some(input)
+                }
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some(SessionInput::End),
             }),
@@ -917,6 +1189,14 @@ fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms:
         };
         let mut submitted: Option<Instant> = None;
         let mut first_act: Option<String> = None;
+        let mut heard_shown = false;
+        // After a takeover the drop stays "paused" (you have control) until
+        // the next request, even once the brain has stopped the task.
+        let mut paused = false;
+        // Time spent waiting for the user's answer to a confirmation is not
+        // the agent's: it is left out of the latency.
+        let mut waiting_since: Option<Instant> = None;
+        let mut waited = Duration::ZERO;
         let wake = wake.clone();
         runner::run_session(crate::CLIENT_NAME, opts, backends, hooks, move |e| {
             // Debug builds: every session event, for the on-screen tests.
@@ -927,10 +1207,17 @@ fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms:
             );
             let mut msgs = Vec::new();
             match e {
-                RunEvent::Session { .. } => msgs.push(status("listening")),
+                RunEvent::Session { .. } => {
+                    wake.send(Event::SessionReady(id));
+                    msgs.push(status("listening"));
+                }
                 RunEvent::Submitted => {
                     submitted = Some(Instant::now());
                     first_act = None;
+                    heard_shown = false;
+                    paused = false;
+                    waiting_since = None;
+                    waited = Duration::ZERO;
                     msgs.push(status("thinking"));
                 }
                 RunEvent::Commands(cmds) => {
@@ -943,14 +1230,55 @@ fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms:
                     if first_act.as_deref() == Some(cmd_id.as_str())
                         && let Some(t) = submitted.take()
                     {
-                        wake.send(Event::Latency(t.elapsed().as_millis() as u64));
+                        if let Some(w) = waiting_since.take() {
+                            waited += w.elapsed();
+                        }
+                        wake.send(Event::Latency {
+                            ms: t.elapsed().saturating_sub(waited).as_millis() as u64,
+                            spoken: spoken.load(Ordering::SeqCst),
+                        });
+                    }
+                }
+                RunEvent::Label(label) => {
+                    // The drop says "working" as soon as the brain does, not
+                    // only once the first batch has run.
+                    if label == "Working" {
+                        msgs.push(status("working"));
+                    }
+                    if label == "Waiting for you" {
+                        waiting_since.get_or_insert_with(Instant::now);
+                    } else if let Some(w) = waiting_since.take() {
+                        waited += w.elapsed();
                     }
                 }
                 RunEvent::Say(text) => msgs.push(HostMsg::Say { id: None, text }),
-                RunEvent::Task { state, .. } if matches!(state.as_str(), "done" | "stopped" | "failed") => {
-                    msgs.push(status("listening"))
+                // What the brain heard: the task it started from an utterance
+                // (a typed request is shown when it is sent).
+                RunEvent::Task { state, title }
+                    if state == "active" && !heard_shown && spoken.load(Ordering::SeqCst) && !title.is_empty() =>
+                {
+                    heard_shown = true;
+                    msgs.push(HostMsg::Heard {
+                        text: title,
+                        is_final: true,
+                    })
                 }
-                RunEvent::TakenOver => msgs.push(status("paused")),
+                RunEvent::Task { state, .. } if matches!(state.as_str(), "done" | "stopped" | "failed") => {
+                    if !paused {
+                        msgs.push(status("listening"))
+                    }
+                }
+                RunEvent::TakenOver => {
+                    paused = true;
+                    msgs.push(status("paused"))
+                }
+                // Speech that was not a request (a noise, "still transcribing"):
+                // back to listening, with the brain's words unless nothing was said.
+                RunEvent::BrainError { code, message } if code.starts_with("audio") => msgs.push(HostMsg::Session {
+                    status: "listening".into(),
+                    muted: false,
+                    detail: (message != "No speech heard").then_some(message),
+                }),
                 RunEvent::BrainError { message, .. } => msgs.push(HostMsg::Session {
                     status: "error".into(),
                     muted: false,

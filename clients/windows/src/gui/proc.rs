@@ -4,12 +4,13 @@
 //! command line.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -209,5 +210,61 @@ pub fn run(cmd: &PyCommand, stdin: Option<&str>, timeout: Duration) -> Result<Ou
             return Err("it took too long and was stopped".into());
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Run a helper hidden in its own job (it ends with the app), handing each
+/// line it prints to `on_line` as it comes: for a download's progress. Ends
+/// with its exit code, or an error once `cancel` is set or after `timeout`.
+pub fn stream(
+    cmd: &PyCommand,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    mut on_line: impl FnMut(&str),
+) -> Result<i32, String> {
+    if !cmd.program.is_file() {
+        return Err(format!("Python is missing: {}", cmd.program.display()));
+    }
+    let job = Job::new()?;
+    let mut child = command(cmd, CREATE_SUSPENDED.0)
+        .env("PYTHONUNBUFFERED", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("could not start {}: {e}", cmd.program.display()))?;
+    if let Err(e) = job.assign(&child).and_then(|_| resume(child.id())) {
+        let _ = child.kill();
+        return Err(e);
+    }
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let start = Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => on_line(&line),
+            // Its output closed: it ended.
+            Err(RecvTimeoutError::Disconnected) => {
+                let status = child.wait().map_err(|e| e.to_string())?;
+                return Ok(status.code().unwrap_or(-1));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let why = if cancel.load(Ordering::SeqCst) {
+            "stopped"
+        } else if start.elapsed() > timeout {
+            "it took too long and was stopped"
+        } else {
+            continue;
+        };
+        job.kill();
+        let _ = child.wait();
+        return Err(why.into());
     }
 }

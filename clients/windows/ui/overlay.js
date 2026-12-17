@@ -62,7 +62,7 @@ function render() {
   else if (status === 'error') text = detail || 'Something went wrong. Please try again.';
   else if (idle && !speechReady) text = 'Click the drop to type.';
   else if (idle && muted) text = 'Microphone off. Click the drop to type.';
-  else if (!text && idle) text = 'Tell me what to do';
+  else if (!text && idle) text = detail || 'Tell me what to do';
   else if (!text) text = detail;
   $('caption').hidden = waiting || !$('entry').hidden || !text;
   $('caption').className = status === 'error' ? 'error' : text === caption ? kind : '';

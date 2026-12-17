@@ -8,6 +8,10 @@ pub mod instance;
 pub mod open;
 pub mod settings;
 pub mod steps;
+pub mod vad;
+/// WAV files for the on-screen tests and the unit tests; not in release builds.
+#[cfg(any(test, debug_assertions))]
+pub mod wav;
 
 /// The page's files, embedded by build.rs.
 pub mod ui {

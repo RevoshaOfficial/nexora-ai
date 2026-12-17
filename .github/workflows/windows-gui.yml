@@ -1,6 +1,8 @@
 # The Windows app (Freefall.exe) on the windows-gui branch: fmt, clippy, the
 # client tests, both builds, cargo-deny, then the app on the runner's desktop
-# against the offline demo brain, with screenshots as an artifact.
+# against the offline demo brain, with screenshots as an artifact. The live
+# session's voice is tested with a Windows voice in a WAV file and the speech
+# model downloaded as the user would (no microphone is recorded).
 # Read-only token, no secrets, actions pinned by commit. Logs and screenshots
 # are public: the demo brain only, no keys.
 name: Windows app
@@ -89,8 +91,8 @@ jobs:
           rustup target add x86_64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
       - name: cargo fmt --check
         run: rustup run "$RUST_TOOLCHAIN" cargo fmt --manifest-path clients/Cargo.toml --all -- --check
-      - name: Brain for the tests (editable install)
-        run: python -m pip install --disable-pip-version-check -e ".[dev]"
+      - name: Brain for the tests (editable install, with speech to text on this PC)
+        run: python -m pip install --disable-pip-version-check -e ".[dev,local-stt]"
       - name: Clippy (warnings are errors), debug and release
         run: |
           rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings

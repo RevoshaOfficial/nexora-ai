@@ -75,12 +75,85 @@ impl PythonSource {
 
     /// The brain: `freefall.cli serve`, with the offline demo planner when chosen.
     pub fn brain(&self, demo: bool) -> PyCommand {
+        self.brain_with(demo, None)
+    }
+
+    /// `brain`, transcribing speech with `stt` (a model on this PC).
+    pub fn brain_with(&self, demo: bool, stt: Option<&str>) -> PyCommand {
         let mut args = vec!["serve"];
         if demo {
             args.extend(["--provider", "fake:demo"]);
         }
+        if let Some(stt) = stt {
+            args.extend(["--stt", stt]);
+        }
         self.module("freefall.cli", &args)
     }
+
+    /// `freefall speech-model <action> <SPEECH_MODEL>`.
+    pub fn speech(&self, action: &str) -> PyCommand {
+        self.module("freefall.cli", &["speech-model", action, SPEECH_MODEL])
+    }
+}
+
+/// Speech on this PC: the model the app offers, its name and download size.
+/// Audio is transcribed here; only the text goes to the planner.
+pub const SPEECH_MODEL: &str = "parakeet:v3";
+pub const SPEECH_NAME: &str = "Parakeet v3";
+pub const SPEECH_SIZE_MB: u32 = 671;
+/// Where the model is kept (FREEFALL_MODELS_DIR for the brain), under
+/// %LOCALAPPDATA%\Freefall.
+pub const MODELS_DIR: &str = "models";
+pub const MODELS_ENV: &str = "FREEFALL_MODELS_DIR";
+
+/// What `speech-model status` says about SPEECH_MODEL.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpeechStatus {
+    Ready,
+    /// The runtime is there; the model is not downloaded.
+    Missing,
+    /// This brain cannot transcribe (no local-stt extra, as on ARM64, or
+    /// another Python): voice is off and the session is typed.
+    Unsupported,
+}
+
+pub fn speech_status(stdout: &str) -> SpeechStatus {
+    let mut status = SpeechStatus::Unsupported;
+    for line in stdout.lines().map(str::trim) {
+        match line {
+            "unavailable" | "needs-runtime" => return SpeechStatus::Unsupported,
+            _ => {
+                if let Some(rest) = line.strip_prefix(SPEECH_MODEL).map(str::trim) {
+                    status = match rest {
+                        "ready" => SpeechStatus::Ready,
+                        "missing" => SpeechStatus::Missing,
+                        _ => SpeechStatus::Unsupported,
+                    };
+                }
+            }
+        }
+    }
+    status
+}
+
+/// One line of `speech-model install`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpeechLine {
+    Progress(f64),
+    Ready,
+    Error(String),
+}
+
+pub fn speech_line(line: &str) -> Option<SpeechLine> {
+    let line = line.trim();
+    if line == "ready" {
+        return Some(SpeechLine::Ready);
+    }
+    if let Some(why) = line.strip_prefix("error ") {
+        return Some(SpeechLine::Error(why.trim().chars().take(300).collect()));
+    }
+    let p: f64 = line.strip_prefix("progress ")?.trim().parse().ok()?;
+    p.is_finite().then(|| SpeechLine::Progress(p.clamp(0.0, 1.0)))
 }
 
 /// The last `n` non-empty lines of a log, for the page's error screen.
@@ -201,6 +274,41 @@ pub fn version(version_txt: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_on_this_pc_is_read_from_the_brain() {
+        let src = PythonSource::installed(Path::new(r"C:\F"));
+        assert_eq!(
+            src.speech("install").args[4..],
+            ["speech-model", "install", "parakeet:v3"]
+        );
+        let b = src.brain_with(false, Some(SPEECH_MODEL));
+        assert_eq!(b.args[4..], ["serve", "--stt", "parakeet:v3"]);
+        assert_eq!(src.brain(true).args, src.brain_with(true, None).args);
+        let all = "parakeet:v3 ready\ncanary:180m-flash missing\nwhisper:small missing\n";
+        assert_eq!(speech_status(all), SpeechStatus::Ready);
+        assert_eq!(
+            speech_status("parakeet:v3 missing\nwhisper:small ready\n"),
+            SpeechStatus::Missing
+        );
+        assert_eq!(
+            speech_status("needs-runtime\nparakeet:v3 missing\n"),
+            SpeechStatus::Unsupported
+        );
+        assert_eq!(speech_status("unavailable\n"), SpeechStatus::Unsupported);
+        assert_eq!(speech_status(""), SpeechStatus::Unsupported);
+        assert_eq!(speech_line("progress 0.42"), Some(SpeechLine::Progress(0.42)));
+        assert_eq!(speech_line("progress 7"), Some(SpeechLine::Progress(1.0)));
+        assert_eq!(speech_line("progress NaN"), None);
+        assert_eq!(speech_line("ready\r"), Some(SpeechLine::Ready));
+        assert_eq!(
+            speech_line("error Download failed (ConnectError). Check your connection and try again."),
+            Some(SpeechLine::Error(
+                "Download failed (ConnectError). Check your connection and try again.".into()
+            ))
+        );
+        assert_eq!(speech_line("note: something else"), None);
+    }
 
     #[test]
     fn the_installed_brain_runs_isolated() {
