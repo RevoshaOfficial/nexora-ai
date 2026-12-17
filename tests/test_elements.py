@@ -154,6 +154,21 @@ def test_prompt_lists_elements_in_the_models_space():
     assert 'statictext "result-label" = "No search yet"' in t.state_text()
 
 
+def test_context_says_when_no_element_source_exists():
+    f = Frame(jpeg=b"", width=W, height=H, t=0.0)
+    ctx = build_context(
+        task="x", frame=f, turn=1, max_turns=2, held="none",
+        confirmed=[], feedback=[], elements_source=False,
+    )
+    assert "No accessibility element table" in ctx and "#N" in ctx
+    # A session that can have a table but has none this turn stays silent.
+    ctx = build_context(
+        task="x", frame=f, turn=1, max_turns=2, held="none",
+        confirmed=[], feedback=[],
+    )
+    assert "element table" not in ctx
+
+
 def test_store_waits_for_a_table_of_the_frame():
     async def run():
         s = ElementStore()
