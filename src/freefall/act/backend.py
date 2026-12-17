@@ -12,6 +12,9 @@ def live_backend():
         from .windows import WindowsBackend
 
         return WindowsBackend()
+    if sys.platform != "darwin":
+        # Linux has no live input backend; dry-run is the safe stub there.
+        return DryRunBackend()
     from .quartz import QuartzBackend
 
     return QuartzBackend()
