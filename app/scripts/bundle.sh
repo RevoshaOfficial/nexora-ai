@@ -49,8 +49,8 @@ sign() {
   if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
 }
 
-echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
-swift build -c "$CONFIG" --product FreefallApp
+echo "==> swift build -c $CONFIG (YoChat, FixtureApp, freefall-client)"
+swift build -c "$CONFIG" --product YoChat
 swift build -c "$CONFIG" --product FixtureApp
 swift build -c "$CONFIG" --product freefall-client
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
@@ -60,7 +60,7 @@ make_app() {
   app="$OUT/$name.app"
   rm -rf "$app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-  cp "$BIN/$exe" "$app/Contents/MacOS/$name"
+  cp "$BIN/$exe" "$app/Contents/MacOS/$exe"
   cp "$plist" "$app/Contents/Info.plist"
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
@@ -76,7 +76,7 @@ make_app() {
 }
 
 mkdir -p "$OUT"
-make_app "Freefall" FreefallApp Resources/Freefall-Info.plist Resources/Freefall.entitlements Resources/AppIcon.icns
+make_app "Freefall" YoChat Resources/Freefall-Info.plist Resources/Freefall.entitlements Resources/AppIcon.icns
 make_app "FixtureApp" FixtureApp Resources/FixtureApp-Info.plist Resources/FixtureApp.entitlements
 # Headless client next to the apps, same signature.
 cp "$BIN/freefall-client" "$OUT/freefall-client"

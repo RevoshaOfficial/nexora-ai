@@ -43,12 +43,12 @@ version() { /usr/bin/plutil -extract CFBundleShortVersionString raw "$1/Contents
 
 make_app() {  # make_app DIR VERSION
   mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
-  printf '#!/bin/sh\necho "stub %s"\n' "$2" > "$1/Contents/MacOS/Freefall"
-  chmod 755 "$1/Contents/MacOS/Freefall"
+  printf '#!/bin/sh\necho "stub %s"\n' "$2" > "$1/Contents/MacOS/YoChat"
+  chmod 755 "$1/Contents/MacOS/YoChat"
   /usr/bin/plutil -create xml1 "$1/Contents/Info.plist"
   /usr/bin/plutil -insert CFBundleIdentifier -string "$ID" "$1/Contents/Info.plist"
   /usr/bin/plutil -insert CFBundleShortVersionString -string "$2" "$1/Contents/Info.plist"
-  /usr/bin/plutil -insert CFBundleExecutable -string Freefall "$1/Contents/Info.plist"
+  /usr/bin/plutil -insert CFBundleExecutable -string YoChat "$1/Contents/Info.plist"
   /usr/bin/plutil -insert CFBundlePackageType -string APPL "$1/Contents/Info.plist"
   /usr/bin/codesign --force --sign - "$1" 2>/dev/null
 }
@@ -116,7 +116,7 @@ echo "$out" | sed 's/^/     /'
 [ "$(version "$PROFILE/Freefall-previous.app")" = 0.2.0 ] || die "previous app not kept"
 [ "$(ls -A "$APPS")" = Freefall.app ] || die "left over next to the app: $(ls -A "$APPS")"
 /usr/bin/codesign --verify --strict "$APP" || die "installed app signature broken"
-[ "$("$APP/Contents/MacOS/Freefall")" = "stub 0.3.0" ] || die "installed app does not run"
+[ "$("$APP/Contents/MacOS/YoChat")" = "stub 0.3.0" ] || die "installed app does not run"
 ok "upgraded 0.2.0 -> 0.3.0 in $(( $(date +%s) - T1 ))s, old one kept in the profile"
 
 # ---------------------------------------------------------------- rollback

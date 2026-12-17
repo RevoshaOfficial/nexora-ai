@@ -3,7 +3,7 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// `FreefallApp --shot NAME`: render one window with sample data so the
+/// `YoChat --shot NAME`: render one window with sample data so the
 /// design can be checked against the mock. No brain, no microphone, no prompts.
 enum Shots {
     static var keep: [AnyObject] = []

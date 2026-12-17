@@ -54,11 +54,11 @@ import Testing
         try fm.createDirectory(at: url.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
         try fm.createDirectory(at: url.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
         let plist: [String: Any] = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version,
-                                    "CFBundleExecutable": "Freefall", "CFBundlePackageType": "APPL"]
+                                    "CFBundleExecutable": "YoChat", "CFBundlePackageType": "APPL"]
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             .write(to: url.appendingPathComponent("Contents/Info.plist"))
-        try "#!/bin/sh\necho \(version)\n".write(to: url.appendingPathComponent("Contents/MacOS/Freefall"), atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.appendingPathComponent("Contents/MacOS/Freefall").path)
+        try "#!/bin/sh\necho \(version)\n".write(to: url.appendingPathComponent("Contents/MacOS/YoChat"), atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.appendingPathComponent("Contents/MacOS/YoChat").path)
         try sig.write(to: url.appendingPathComponent("Contents/Resources/sig.txt"), atomically: true, encoding: .utf8)
         return url
     }
@@ -223,7 +223,7 @@ import Testing
         // Signed, but not by an Apple-issued Developer ID of that team: refused.
         #expect(!checker.signature(of: app, team: "ABCDE12345").valid)
         #expect(!checker.signature(of: app, team: "bad\" or true").valid)  // never reaches the requirement text
-        try "changed".write(to: app.appendingPathComponent("Contents/MacOS/Freefall"), atomically: true, encoding: .utf8)
+        try "changed".write(to: app.appendingPathComponent("Contents/MacOS/YoChat"), atomically: true, encoding: .utf8)
         #expect(!checker.signature(of: app, team: nil).valid)
         #expect(!checker.signature(of: root.appendingPathComponent("missing.app"), team: nil).valid)
     }

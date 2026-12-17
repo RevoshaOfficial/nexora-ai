@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 echo "Rebuilding Yo Chat (this takes about a minute)..."
-osascript -e 'tell application "Freefall" to quit' >/dev/null 2>&1 || true
+osascript -e 'tell application id "ai.freefall.app" to quit' >/dev/null 2>&1 || true
 sleep 1
 
 if ./scripts/assistant-build; then

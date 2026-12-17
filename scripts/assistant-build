@@ -4,11 +4,11 @@ set -eu
 cd "$(dirname "$0")/.."
 mkdir -p local/cache/tmp local/logs
 export CLANG_MODULE_CACHE_PATH="$PWD/local/cache/clang" TMPDIR="$PWD/local/cache/tmp"
-swift build --package-path app --cache-path "$PWD/local/cache/swift" -c release --product FreefallApp
+swift build --package-path app --cache-path "$PWD/local/cache/swift" -c release --product YoChat
 stage=$(mktemp -d "$TMPDIR/build.XXXXXXXX")
 dest="$stage/Freefall.app"
 mkdir -p "$dest/Contents/MacOS" "$dest/Contents/Resources"
-cp app/.build/release/FreefallApp "$dest/Contents/MacOS/Freefall"
+cp app/.build/release/YoChat "$dest/Contents/MacOS/YoChat"
 cp app/Resources/Freefall-Info.plist "$dest/Contents/Info.plist"
 cp app/Resources/AppIcon.icns "$dest/Contents/Resources/"
 plutil -insert FreefallSparkModel -string "${FREEFALL_SPARK_MODEL:-holo4-27b}" "$dest/Contents/Info.plist"
@@ -27,7 +27,7 @@ dst = pathlib.Path("local/Freefall.app")
 if dst.is_symlink():
     raise SystemExit("Refusing a symlinked app")
 if dst.exists():
-    if not (dst/"Contents/MacOS/Freefall").is_file():
+    if not any((dst / "Contents/MacOS" / name).is_file() for name in ("YoChat", "Freefall")):
         raise SystemExit("Unexpected app contents")
     if ctypes.CDLL(None, use_errno=True).renamex_np(os.fsencode(src), os.fsencode(dst), 2):
         raise OSError(ctypes.get_errno(), "Cannot swap app bundles")
