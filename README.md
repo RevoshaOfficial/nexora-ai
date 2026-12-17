@@ -9,7 +9,7 @@
   <a href="LICENSE">MIT license</a>
 </p>
 
-**Yo Chat** is a voice assistant for Apple silicon Macs. Open apps, visit saved websites and control your browser by voice. Everyday shortcuts run on your Mac, even when your DGX Spark is offline.
+**Yo Chat** is my very own JARVIS. I shout Yo Chat + instruction, and it does it for me. It's optimised for Apple Silicon Macs, and everything runs offline. 
 
 > **“Yo Chat, open the browser.”**<br>
 > Firefox opens.<br>
