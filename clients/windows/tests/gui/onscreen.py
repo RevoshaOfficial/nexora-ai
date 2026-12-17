@@ -98,12 +98,15 @@ def keys(*vks: int) -> None:
 
 
 def nudge_mouse() -> None:
-    """A real mouse move by the 'user' (not tagged as Freefall's input)."""
-    arr = (INPUT * 2)()
-    for i, dx in enumerate((40, -40)):
+    """A real mouse move by the 'user' (not tagged as Freefall's input): 8
+    moves in one SendInput, so they land within 0.25 s, as a hand on a mouse
+    does (fewer than 3 moves in 0.25 s are jitter and never take over)."""
+    moves = (20, -20) * 4
+    arr = (INPUT * len(moves))()
+    for i, dx in enumerate(moves):
         arr[i].type = INPUT_MOUSE
         arr[i].u.mi = MOUSEINPUT(dx, 0, 0, MOUSEEVENTF_MOVE, 0, 0)
-    user32.SendInput(2, arr, ctypes.sizeof(INPUT))
+    user32.SendInput(len(moves), arr, ctypes.sizeof(INPUT))
 
 
 def clipboard_text() -> str:
