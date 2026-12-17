@@ -238,11 +238,11 @@ public enum BrainLaunch {
     public struct Command: Equatable, Sendable {
         public var executable: String
         public var arguments: [String]
-        /// True for the brain shipped inside Freefall.app (the DMG build).
+        /// True for the brain shipped inside YoChat.app (the DMG build).
         public var bundled = false
     }
 
-    /// The brain shipped inside Freefall.app by scripts/build_dmg.sh: a
+    /// The brain shipped inside YoChat.app by scripts/build_dmg.sh: a
     /// relocatable CPython with the pinned brain in its site-packages.
     public static let bundledBrainDir = "Contents/Resources/brain"
     public static func bundledPython(bundlePath: String) -> String {
@@ -259,7 +259,7 @@ public enum BrainLaunch {
         case notInstalled
     }
 
-    /// The repo root when the app runs from `<root>/app/build/Freefall.app`.
+    /// The repo root when the app runs from `<root>/app/build/YoChat.app`.
     public static func rootNextTo(bundlePath: String) -> String {
         URL(fileURLWithPath: bundlePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().path

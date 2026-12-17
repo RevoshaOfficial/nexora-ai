@@ -9,13 +9,13 @@ struct SettingsView: View {
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
-            case .general: return ("gearshape.fill", .gray)
+            case .general: return ("gearshape.fill", P.lilac)
             case .voice: return ("mic.fill", P.canopy)
             case .models: return ("cpu", P.sky)
             case .safety: return ("shield.fill", P.hold)
-            case .shortcuts: return ("command", .gray)
-            case .privacy: return ("lock.fill", P.landed)
-            case .about: return ("info", .gray)
+            case .shortcuts: return ("command", P.lilac)
+            case .privacy: return ("lock.fill", P.mint)
+            case .about: return ("info", P.lilac)
             }
         }
     }
@@ -35,9 +35,9 @@ struct SettingsView: View {
                 Label {
                     Text(p.rawValue).font(T.body)
                 } icon: {
-                    Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                    Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(P.stratos)
                         .frame(width: 20, height: 20)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(p.icon.1.opacity(0.85)))
+                        .background(RoundedRectangle(cornerRadius: 5).fill(p.icon.1))
                 }
                 .tag(p)
             }
@@ -397,7 +397,7 @@ struct SettingsView: View {
                     }
                     Text("Changing these settings turns off hands-free. Re-enable it from the menu bar. Exclusions apply to the microphone only.")
                         .font(T.callout).foregroundStyle(P.ink2)
-                    if state.preferenceError { Text("Check local/config/voice.json before enabling hands-free.").foregroundStyle(.orange) }
+                    if state.preferenceError { Text("Check local/config/voice.json before enabling hands-free.").foregroundStyle(P.holdDeep) }
                 }
                 Section(header: FormHeader("Speech to text")) {
                     LabeledContent("Whisper on this Mac") { Text(state.services["speech"] ?? "Connecting…") }

@@ -91,8 +91,8 @@ struct StepGlyph: View {
         ZStack {
             switch status {
             case .done:
-                Circle().fill(P.canopySoft)
-                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(P.canopy)
+                Circle().fill(P.mint.opacity(0.25))
+                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(P.landed)
             case .active:
                 Circle().fill(P.canopySoft)
                 Circle().fill(P.canopy).frame(width: 6, height: 6)
@@ -127,12 +127,12 @@ struct PrimaryButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(P.stratos)
             .padding(.horizontal, 12)
             .frame(height: 28)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.button)
-                .fill(LinearGradient(colors: [P.canopyHi, configuration.isPressed ? P.canopyDeep : P.canopy], startPoint: .top, endPoint: .bottom)))
-            .shadow(color: P.canopy.opacity(0.35), radius: 4, y: 2)
+                .fill(LinearGradient(colors: [P.lilac, configuration.isPressed ? P.sky : P.canopyHi], startPoint: .top, endPoint: .bottom)))
+            .shadow(color: P.stratos.opacity(0.18), radius: 4, y: 2)
     }
 }
 

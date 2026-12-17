@@ -232,7 +232,7 @@ def _start_locked():
                 break
             try:
                 if client.get(f"http://127.0.0.1:{PORT}/health").status_code == 200 and proc.poll() is None:
-                    print("Qwen ready on loopback. Start Freefall from this checkout as usual.")
+                    print("Qwen ready on loopback. Start YoChat from this checkout as usual.")
                     return
             except httpx.HTTPError:
                 pass
@@ -269,9 +269,9 @@ def main(args):
         case ["build"]:
             subprocess.run([ROOT.parent / "scripts/assistant-build"], check=True)
         case ["app"]:
-            if not (ROOT / "Freefall.app").exists():
+            if not (ROOT / "YoChat.app").exists():
                 raise SystemExit("Run scripts/assistant build first")
-            subprocess.run(["/usr/bin/open", ROOT / "Freefall.app"], check=True)
+            subprocess.run(["/usr/bin/open", ROOT / "YoChat.app"], check=True)
         case ["run", *request]:
             os.environ.update(spark_environment())
             os.environ.update(
@@ -315,8 +315,8 @@ def main(args):
             if not ROOT.exists():
                 return
             (ROOT / "disabled").touch()
-            alias = ROOT.parent / "app/build/Freefall.app"
-            if alias.is_symlink() and alias.resolve() == ROOT / "Freefall.app":
+            alias = ROOT.parent / "app/build/YoChat.app"
+            if alias.is_symlink() and alias.resolve() == ROOT / "YoChat.app":
                 alias.unlink()
             for folder in (
                 ROOT / "models/wake",
@@ -328,7 +328,7 @@ def main(args):
                 ROOT / "runtime",
                 ROOT / "logs",
                 MODEL.parent,
-                ROOT / "Freefall.app",
+                ROOT / "YoChat.app",
             ):
                 if folder.exists():
                     shutil.rmtree(folder)

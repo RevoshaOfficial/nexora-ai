@@ -134,7 +134,7 @@ import Testing
         #expect(UpdateCheck.checkArguments(current: "0.2.0")
             == ["-m", "freefall.cli", "update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"])
         #expect(UpdateCheck.downloadArguments(current: "0.2.0", to: "/p/Updates").suffix(2) == ["--to", "/p/Updates"])
-        let bundle = "/Applications/Freefall.app"
+        let bundle = "/Applications/YoChat.app"
         let bundled = try BrainLaunch.pythonCommand(UpdateCheck.module, install: nil, bundlePath: bundle, uvCandidates: [],
                                                     exists: { $0 == BrainLaunch.bundledPython(bundlePath: bundle) })
         let r = UpdateCheck.Runner(command: bundled, environment: [:])

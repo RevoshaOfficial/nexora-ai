@@ -7,10 +7,10 @@ import SwiftUI
 // All of it is hidden from VoiceOver; every fact it shows is also in text.
 
 private let paper = Color(nsColor: NSColor(hex: 0xFFFFFF))
-private let paperInk = Color(nsColor: NSColor(hex: 0x15171C))
-private let paperInk2 = Color(nsColor: NSColor(hex: 0x50555F))
-private let paperLine = Color(nsColor: NSColor(hex: 0xD5D8DE))
-private let orange = Color(nsColor: NSColor(hex: 0xC93C12))
+private let paperInk = Color(nsColor: NSColor(hex: 0x1E2340))
+private let paperInk2 = Color(nsColor: NSColor(hex: 0x4A5373))
+private let paperLine = Color(nsColor: NSColor(hex: 0xB7C0D4))
+private let artAccent = Color(nsColor: NSColor(hex: 0x564390))
 
 /// White chip on the sky, with an optional selected ring and check.
 private struct SkyChip: View {
@@ -21,12 +21,12 @@ private struct SkyChip: View {
         HStack(spacing: 6) {
             if let icon { Image(systemName: icon).font(.system(size: 12, weight: .semibold)) }
             Text(text).font(.system(size: 13, weight: .semibold))
-            if on { Image(systemName: "checkmark.circle.fill").font(.system(size: 12, weight: .bold)).foregroundStyle(orange) }
+            if on { Image(systemName: "checkmark.circle.fill").font(.system(size: 12, weight: .bold)).foregroundStyle(artAccent) }
         }
         .foregroundStyle(paperInk)
         .padding(.horizontal, 13).frame(height: 32)
         .background(Capsule().fill(paper.opacity(on ? 1 : 0.88)))
-        .overlay(Capsule().stroke(on ? orange : Color.clear, lineWidth: 2))
+        .overlay(Capsule().stroke(on ? artAccent : Color.clear, lineWidth: 2))
         .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
         .fixedSize()
     }
@@ -120,7 +120,7 @@ struct PermissionsArt: View {
                 .overlay(alignment: .topTrailing) {
                     Image(systemName: on ? "checkmark.circle.fill" : "circle.dashed")
                         .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(on ? Color(nsColor: NSColor(hex: 0x137A50)) : paperInk2)
+                        .foregroundStyle(on ? Color(nsColor: NSColor(hex: 0x1B7F55)) : paperInk2)
                         .background(Circle().fill(paper))
                         .offset(x: 7, y: -7)
                 }
@@ -182,17 +182,17 @@ struct PracticeStage: View {
                     }
                     .padding(.horizontal, 9).frame(width: 230, height: 28)
                     .background(RoundedRectangle(cornerRadius: 7).fill(paper))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .clickField || phase == .typing ? orange : paperLine,
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .clickField || phase == .typing ? artAccent : paperLine,
                                                                       lineWidth: phase == .clickField || phase == .typing ? 2 : 1))
                     Text("Search").font(.system(size: 13, weight: .semibold)).foregroundStyle(paperInk)
                         .frame(width: 76, height: 28)
                         .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: NSColor(hex: 0xEEF0F3))))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .pressSearch ? orange : paperLine,
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .pressSearch ? artAccent : paperLine,
                                                                           lineWidth: phase == .pressSearch ? 2 : 1))
                 }
                 HStack(spacing: 6) {
                     if phase == .done {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(nsColor: NSColor(hex: 0x137A50)))
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(nsColor: NSColor(hex: 0x1B7F55)))
                     }
                     Text(result).font(.system(size: 12, design: .monospaced)).foregroundStyle(paperInk2)
                 }
@@ -219,7 +219,7 @@ struct PracticeStage: View {
             if phase.running && phase != .asked {
                 Text(phase.caption).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 10).frame(height: 26)
-                    .background(Capsule().fill(orange))
+                    .background(Capsule().fill(artAccent))
                     .fixedSize()
                     .offset(x: target.x + 30, y: target.y + 22)
             }

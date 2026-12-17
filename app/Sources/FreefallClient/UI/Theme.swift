@@ -7,7 +7,7 @@ public enum Theme {
     /// Light/dark colour from two hex values (alpha optional).
     static func dynamic(_ light: UInt32, _ dark: UInt32, la: CGFloat = 1, da: CGFloat = 1) -> Color {
         Color(nsColor: NSColor(name: nil) { app in
-            let isDark = app.bestMatch(from: [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua]) != nil
+            let isDark = app.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             return isDark ? NSColor(hex: dark, alpha: da) : NSColor(hex: light, alpha: la)
         })
     }
@@ -46,7 +46,7 @@ public enum Theme {
         }
         /// Altitude: high (cool) to horizon (warm), for onboarding art.
         public static let altitude = LinearGradient(
-            colors: [Color(nsColor: NSColor(hex: 0x8DB3EC)), Color(nsColor: NSColor(hex: 0xC9D3EA)), Color(nsColor: NSColor(hex: 0xF6C9A8)), Color(nsColor: NSColor(hex: 0xF4A27C))],
+            colors: [Color(nsColor: NSColor(hex: 0xA9D6F5)), Color(nsColor: NSColor(hex: 0x8FA8FF)), Color(nsColor: NSColor(hex: 0xC9B8FF)), Color(nsColor: NSColor(hex: 0xFFC2E2))],
             startPoint: .top, endPoint: .bottom)
     }
 

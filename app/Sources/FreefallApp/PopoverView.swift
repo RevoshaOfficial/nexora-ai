@@ -26,7 +26,8 @@ struct PopoverView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
+            header.padding(.horizontal, 14).padding(.vertical, 9)
+                .background(P.titleBar).padding(.bottom, 10)
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
@@ -62,7 +63,7 @@ struct PopoverView: View {
         .frame(width: 360)
         .frame(maxHeight: maximumHeight)
         .fixedSize(horizontal: false, vertical: true)
-        .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
+        .background(Theme.Accessibility.reduceTransparency ? P.surface : P.materialTint)
     }
 
     private var activity: some View {
@@ -157,7 +158,7 @@ struct PopoverView: View {
             Spacer()
             HStack(spacing: 5) {
                 Circle().fill(statusText.1).frame(width: 6, height: 6)
-                Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
+                Text(statusText.0).font(T.caption).foregroundStyle(P.ink)
             }
             .accessibilityElement(children: .combine)
             Button(action: openSettings) {
@@ -175,7 +176,7 @@ struct PopoverView: View {
                     Circle().fill(state.listening ? P.canopy : Color.clear)
                     Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
                     Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(state.listening ? .white : P.canopy)
+                        .foregroundStyle(state.listening ? P.stratos : P.ink2)
                 }
                 .frame(width: 28, height: 28)
             }
@@ -282,14 +283,14 @@ struct PopoverView: View {
                     .toggleStyle(.switch).controlSize(.small)
                     .disabled(state.wakeToken == nil && (state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
                 Text(wakeHint).font(T.callout).foregroundStyle(P.ink2)
-                if state.preferenceError { Text("Check local/config/voice.json").foregroundStyle(.orange) }
+                if state.preferenceError { Text("Check local/config/voice.json").foregroundStyle(P.holdDeep) }
                 if state.label == .working && !state.assistantDetail.isEmpty {
                     Text(state.assistantDetail).font(T.label)
                 }
                 let info = state.services
                 Text("Mac speech \(info["speech"] ?? "…") · Qwen \(info["local"] ?? "…")")
                 Text("SSH \(info["ssh"] ?? "…") · Spark vision \(info["spark"] ?? "…")")
-                if let warning = info["config"], !warning.isEmpty { Text(warning).foregroundStyle(.orange) }
+                if let warning = info["config"], !warning.isEmpty { Text(warning).foregroundStyle(P.holdDeep) }
             } else { liveToggle.padding(.bottom, 3) }
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
@@ -366,7 +367,7 @@ struct PopoverView: View {
                 .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
             Spacer()
             if s.status == .waiting {
-                Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
+                Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.holdDeep)
             } else if s.totalMs > 0 {
                 Text(String(format: "%.1f s", s.totalMs / 1000)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
             }

@@ -1,6 +1,6 @@
 # Freefall on Apple Silicon
 
-Open **local/Freefall.app** in Finder. The app starts Qwen in the background when installed and enabled. **app/build/Freefall.app** is a shortcut to this same bundle. macOS may ask for microphone, screen recording or Accessibility access for the ad-hoc signed build.
+Open **local/YoChat.app** in Finder. The app starts Qwen in the background when installed and enabled. **app/build/YoChat.app** is a shortcut to this same bundle. macOS may ask for microphone, screen recording or Accessibility access for the ad-hoc signed build.
 
 Use push-to-talk (Control-Space by default), speak and release. Choose **Drive** to bring the app forward. Background deliberately avoids stealing focus. Private mode only allows actions inside the shared application. Dry-run and Guide never launch anything.
 

@@ -9,25 +9,25 @@ enum OB {
     struct Pair: Equatable { let light: UInt32, dark: UInt32 }
 
     // Text and surfaces
-    static let inkHex = Pair(light: 0x15171C, dark: 0xF3F4F7)
-    static let ink2Hex = Pair(light: 0x50555F, dark: 0xB4B9C4)
-    static let surfaceHex = Pair(light: 0xFFFFFF, dark: 0x17191F)
-    static let cardHex = Pair(light: 0xF6F7F9, dark: 0x22252D)
-    static let cardOnHex = Pair(light: 0xFFF3EE, dark: 0x3A2620)
-    /// Buttons and the selected border. White text on it passes AA in both modes.
-    static let actionHex = Pair(light: 0xC93C12, dark: 0xC93C12)
-    static let actionTextHex = Pair(light: 0xFFFFFF, dark: 0xFFFFFF)
+    static let inkHex = Pair(light: 0x1E2340, dark: 0xF5F7FA)
+    static let ink2Hex = Pair(light: 0x4A5373, dark: 0xB7C0D4)
+    static let surfaceHex = Pair(light: 0xFFFFFF, dark: 0x1E2340)
+    static let cardHex = Pair(light: 0xF5F7FA, dark: 0x292F50)
+    static let cardOnHex = Pair(light: 0xEFEAFF, dark: 0x40375D)
+    /// Buttons and the selected border. Ink text on it passes AA in both modes.
+    static let actionHex = Pair(light: 0x9C86E8, dark: 0xC9B8FF)
+    static let actionTextHex = Pair(light: 0x1E2340, dark: 0x1E2340)
     /// Accent text (links, "Selected"): on surface and card.
-    static let accentTextHex = Pair(light: 0xB33A10, dark: 0xFF9A78)
+    static let accentTextHex = Pair(light: 0x564390, dark: 0xC9B8FF)
     /// Granted.
-    static let okHex = Pair(light: 0x137A50, dark: 0x4FD39A)
-    static let lineHex = Pair(light: 0xD5D8DE, dark: 0x3A3E48)
+    static let okHex = Pair(light: 0x1B7F55, dark: 0x9DF0CF)
+    static let lineHex = Pair(light: 0xB7C0D4, dark: 0x3A3E48)
     /// Hero text on the sky band.
-    static let heroInkHex = Pair(light: 0x15171C, dark: 0xFFFFFF)
+    static let heroInkHex = Pair(light: 0x1E2340, dark: 0xFFFFFF)
 
     static func color(_ p: Pair) -> Color {
         Color(nsColor: NSColor(name: nil) { app in
-            let dark = app.bestMatch(from: [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua]) != nil
+            let dark = app.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             return NSColor(hex: dark ? p.dark : p.light)
         })
     }
@@ -57,7 +57,7 @@ enum OB {
 
     /// The sky band: day in light mode, dusk in dark mode. Hero text sits on
     /// its lightest (light) or darkest (dark) stop; both are checked.
-    static let skyLight: [UInt32] = [0xA9C6F2, 0xD3DCEF, 0xF8D9C2, 0xF6BE9E]
+    static let skyLight: [UInt32] = [0xA9D6F5, 0x9BD7FF, 0xC9B8FF, 0xFFC2E2]
     static let skyDark: [UInt32] = [0x121A33, 0x1E2747, 0x3B2E4A, 0x5A3542]
 
     static func sky(_ scheme: ColorScheme) -> LinearGradient {
@@ -197,7 +197,7 @@ struct OBChoiceCard: View {
             .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 14).fill(selected ? OB.cardOn : OB.card))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? OB.action : OB.line, lineWidth: selected ? 2.5 : 1))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? OB.accentText : OB.line, lineWidth: selected ? 2.5 : 1))
             .contentShape(RoundedRectangle(cornerRadius: 14))
             .opacity(enabled ? 1 : 0.6)
         }

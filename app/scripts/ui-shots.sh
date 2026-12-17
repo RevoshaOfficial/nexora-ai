@@ -5,13 +5,13 @@
 #   scripts/ui-shots.sh [overlay|windows|all]
 #
 # Uses `freefall-client overlay-demo` (own backdrop, no input injected) and
-# `FreefallApp --shot NAME` (renders one window offscreen-safe and exits).
+# `YoChat --shot NAME` (renders one window offscreen-safe and exits).
 set -eu
 cd "$(dirname "$0")/.."
 OUT="../.scratch/ui"
 mkdir -p "$OUT"
 FREEFALL_CLIENT=".build/debug/freefall-client"
-APP=".build/debug/FreefallApp"
+APP=".build/debug/YoChat"
 WHAT="${1:-all}"
 FRAME="$(mktemp -t ffframe)"
 
