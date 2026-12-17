@@ -542,7 +542,7 @@ struct SettingsView: View {
 struct PrivacyPermissionsSection: View {
     let read: () -> InputReadiness.Permissions
     @ViewState private var grants: InputReadiness.Permissions?
-    @StateObject private var mic = MicrophonePermission()
+    @StateObject var mic = MicrophonePermission()
 
     var body: some View {
         Section(header: FormHeader("Permissions")) {
