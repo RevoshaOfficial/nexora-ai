@@ -520,22 +520,44 @@ public final class ClientSession {
     }
 
     /// This push to talk's audio, kept on this Mac only for the on-device
-    /// fallback; replaced by the next push to talk. The microphone's thread
+    /// fallback; a new push to talk starts a new copy. The microphone's thread
     /// appends while the main thread starts, ends and takes it: one lock.
+    /// Recordings already sent to the brain wait in order for its answer:
+    /// transcription is one at a time, so a later push to talk that was
+    /// refused as busy must not take the place of the one it did not hear.
     final class TalkAudio: @unchecked Sendable {
         private let lock = NSLock()
         private var pcm = Data()
         private var keeping = false
+        private var waiting: [Data] = []
 
         func begin(keeping on: Bool) { lock.withLock { pcm = Data(); keeping = on } }
-        func end() { lock.withLock { keeping = false } }
+        func end() {
+            lock.withLock {
+                if keeping { waiting.append(pcm) }
+                keeping = false
+            }
+        }
         func keep(_ chunk: Data) {
             lock.withLock {
                 if keeping, pcm.count + chunk.count <= SpeechFallback.maxBytes { pcm.append(chunk) }
             }
         }
-        /// The recording, emptied: used once.
-        func take() -> Data { lock.withLock { defer { pcm = Data() }; return pcm } }
+        /// The oldest recording the brain has not answered yet, removed. The
+        /// only one a transcription error can be about.
+        func takeOldest() -> Data {
+            lock.withLock {
+                guard !waiting.isEmpty else { return Data() }
+                let recording = waiting.removeFirst()
+                if pcm == recording { pcm = Data() }
+                return recording
+            }
+        }
+        /// The newest recording was refused before transcription (busy or
+        /// empty): it must not be offered to the on-device fallback.
+        func dropNewest() { lock.withLock { if !waiting.isEmpty { waiting.removeLast() } } }
+        /// The oldest recording was answered without needing the fallback.
+        func settleOldest() { lock.withLock { if !waiting.isEmpty { waiting.removeFirst() } } }
         var copy: Data { lock.withLock { pcm } }
     }
 
@@ -903,6 +925,9 @@ public final class ClientSession {
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
+                // A successful transcription shows up as the next task or
+                // label change; its recording is answered now.
+                talk.settleOldest()
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
@@ -943,6 +968,7 @@ public final class ClientSession {
         case EventType.say:
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
+            talk.settleOldest()
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
@@ -973,11 +999,15 @@ public final class ClientSession {
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
-                    let pcm = talk.take()
+                    let pcm = talk.takeOldest()
                     if !pcm.isEmpty {
                         Task { await self.transcribeOnDevice(pcm, after: e) }
                         return
                     }
+                } else if e.code == "audio_busy" || e.code == "audio_empty" {
+                    talk.dropNewest()  // refused, never the fallback's recording
+                } else if e.code == "audio" || e.code == "missing_key" {
+                    talk.settleOldest()  // answered: the brain will not ask about it again
                 }
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.

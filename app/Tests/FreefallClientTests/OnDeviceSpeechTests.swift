@@ -119,6 +119,51 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(s.talkPCM.isEmpty)  // not kept after use
     }
 
+    @Test func fallbackDoesNotUseTheRejectedRecording() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // B
+        s.endAudio()
+        s.handle(Envelope(type: EventType.error, ts: 0, data: [
+            "code": .string("audio_busy"), "message": .string("Still transcribing, try again"),
+        ]))
+        audioError(s, fallback: true)  // A
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([100, -100, 200, 50])])
+    }
+
+    @Test func aFallbackWhileTheNextTalkIsStillHeldGetsItsOwnRecording() async throws {
+        let r = FakeRecognizer()
+        let (s, _, errors) = session(r)
+        talk(s)  // A
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // B, key still held
+        audioError(s, fallback: true)  // A fails before B is released
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([100, -100, 200, 50])])
+        s.sendAudio(PCMChunker.littleEndian([9]), seq: 4)
+        s.endAudio()
+        audioError(s, fallback: true)  // B
+        try await waitFor { r.heard.count == 2 }
+        #expect(r.heard == [PCMChunker.littleEndian([100, -100, 200, 50]), PCMChunker.littleEndian([7, 8, 9])])
+        #expect(errors().isEmpty)
+    }
+
+    @Test func aRecordingTheBrainAnsweredIsNotOfferedToALaterFallback() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Thinking")]))
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // B
+        s.endAudio()
+        audioError(s, fallback: true)  // B
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8])])
+    }
+
     @Test func whenAppleCannotHearItTheBrainsMessageShows() async throws {
         let (s, sent, errors) = session(FakeRecognizer(result: .failure(OnDeviceSpeechError.nothingHeard)))
         talk(s)
