@@ -154,12 +154,6 @@ LOCAL_SPEECH_MODELS: list[dict[str, Any]] = [
     },
 ]
 
-LOCAL_TTS_MODELS: list[dict[str, Any]] = [
-    {"id": "edge:brian", "name": "Edge Voice (Brian Multilingual)", "size": "Online · Fast"},
-    {"id": "kokoro:v1", "name": "Kokoro v1.0 TTS (Offline)", "size": "338 MB"},
-    {"id": "system", "name": "System (spd-say)", "size": "Built-in"},
-]
-
 
 @dataclass
 class Step:
@@ -211,7 +205,6 @@ class AppState(QObject):
     openSettingsRequested = pyqtSignal()
     openHistoryRequested = pyqtSignal()
     speechStatusChanged = pyqtSignal()
-    ttsStatusChanged = pyqtSignal()
     modelsFetched = pyqtSignal()
 
     def __init__(self) -> None:
@@ -251,7 +244,6 @@ class AppState(QObject):
         self.voice_on: bool = bool(self._settings.get("voice_on", False))
         self.voice_engine: str = self._settings.get("voice_engine", "system")
         self.speech_model: str = self._settings.get("speech_model", "")
-        self.tts_model: str = self._settings.get("tts_model", "edge:brian")
         self.onboarded: bool = bool(self._settings.get("onboarded", False))
         self.disclosure_accepted: bool = bool(self._settings.get("disclosure_accepted", False))
         self.onboarding_resume_step: str | None = self._settings.get("onboarding_resume_step", None)
@@ -277,12 +269,6 @@ class AppState(QObject):
         self.speech_errors: dict[str, str] = {}
         self.speech_working: str | None = None
         self._speech_proc: subprocess.Popen | None = None
-        self.tts_states: dict[str, str] = {"edge:brian": "ready", "kokoro:v1": "checking", "system": "ready"}
-        self.tts_progress: dict[str, float] = {}
-        self.tts_errors: dict[str, str] = {}
-        self.tts_working: str | None = None
-        self._tts_cancel_flag = threading.Event()
-        self._kokoro_engine: Any = None
         self.fetched_models: list[str] = []
         self.fetch_status: str = ""  # "" | "fetching" | "ok" | "error"
         self.fetch_error: str | None = None
@@ -354,7 +340,6 @@ class AppState(QObject):
             "voice_on": self.voice_on,
             "voice_engine": self.voice_engine,
             "speech_model": self.speech_model,
-            "tts_model": self.tts_model,
             "onboarded": self.onboarded,
             "disclosure_accepted": self.disclosure_accepted,
             "onboarding_resume_step": self.onboarding_resume_step,
@@ -1591,84 +1576,8 @@ class AppState(QObject):
         clean = (text or "").strip()
         if not clean:
             return
-        choice = self.tts_model or "edge:brian"
 
         def _say() -> None:
-            tmp_path: str | None = None
-            try:
-                import tempfile
-
-                if choice == "kokoro:v1":
-                    kokoro_dir = DATA_DIR / "tts" / "kokoro"
-                    onnx_p = kokoro_dir / "kokoro-v1.0.onnx"
-                    voices_p = kokoro_dir / "voices-v1.0.bin"
-                    if onnx_p.exists() and voices_p.exists():
-                        import wave
-                        import numpy as np
-                        from kokoro_onnx import Kokoro
-
-                        if self._kokoro_engine is None:
-                            self._kokoro_engine = Kokoro(str(onnx_p), str(voices_p))
-                        has_dev = any("\u0900" <= ch <= "\u097f" for ch in clean)
-                        voice = "hf_alpha" if has_dev else "am_adam"
-                        lang = "hi" if has_dev else "en-us"
-                        samples, sr = self._kokoro_engine.create(clean, voice=voice, speed=1.05, lang=lang)
-                        pcm16 = (np.clip(samples, -1.0, 1.0) * 32767).astype(np.int16)
-                        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-                            tmp_path = tf.name
-                        with wave.open(tmp_path, "wb") as wf:
-                            wf.setnchannels(1)
-                            wf.setsampwidth(2)
-                            wf.setframerate(sr)
-                            wf.writeframes(pcm16.tobytes())
-                        player = shutil.which("paplay") or shutil.which("aplay")
-                        if player:
-                            subprocess.run(
-                                [player, tmp_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
-                            )
-                            return
-
-                if choice in ("edge:brian", "kokoro:v1"):
-                    import socket
-                    import aiohttp
-                    import edge_tts
-
-                    if not getattr(aiohttp.TCPConnector, "_freefall_ipv4_patched", False):
-                        _orig_init = aiohttp.TCPConnector.__init__
-
-                        def _ipv4_init(conn_self: Any, *args: Any, **kwargs: Any) -> None:
-                            kwargs.setdefault("family", socket.AF_INET)
-                            _orig_init(conn_self, *args, **kwargs)
-
-                        aiohttp.TCPConnector.__init__ = _ipv4_init  # type: ignore[method-assign]
-                        aiohttp.TCPConnector._freefall_ipv4_patched = True  # type: ignore[attr-defined]
-
-                    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
-                        tmp_path = tf.name
-
-                    asyncio.run(
-                        edge_tts.Communicate(
-                            clean,
-                            "en-US-BrianMultilingualNeural",
-                            rate="+4%",
-                            pitch="+0Hz",
-                        ).save(tmp_path)
-                    )
-
-                    player = shutil.which("paplay") or shutil.which("mpg123") or shutil.which("gst-play-1.0")
-                    if player:
-                        cmd = [player, "--quiet", tmp_path] if player.endswith("gst-play-1.0") else [player, tmp_path]
-                        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                        return
-            except Exception:
-                pass
-            finally:
-                if tmp_path:
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
-
             if shutil.which("spd-say"):
                 subprocess.run(["spd-say", clean], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             elif shutil.which("espeak-ng"):
@@ -1770,95 +1679,5 @@ class AppState(QObject):
                 self._speech_proc = None
                 self.speech_working = None
                 self.speechStatusChanged.emit()
-
-        threading.Thread(target=_dl, daemon=True).start()
-
-    def refresh_tts_models(self) -> None:
-        kokoro_dir = DATA_DIR / "tts" / "kokoro"
-        onnx_ok = (kokoro_dir / "kokoro-v1.0.onnx").exists() and (
-            kokoro_dir / "kokoro-v1.0.onnx"
-        ).stat().st_size > 100_000_000
-        voices_ok = (kokoro_dir / "voices-v1.0.bin").exists() and (
-            kokoro_dir / "voices-v1.0.bin"
-        ).stat().st_size > 10_000_000
-        self.tts_states["edge:brian"] = "ready"
-        self.tts_states["system"] = "ready"
-        if self.tts_working != "kokoro:v1":
-            self.tts_states["kokoro:v1"] = "ready" if (onnx_ok and voices_ok) else "missing"
-        self.ttsStatusChanged.emit()
-
-    def cancel_tts_install(self) -> None:
-        self._tts_cancel_flag.set()
-        if self.tts_working:
-            self.tts_states[self.tts_working] = "missing"
-            self.tts_progress.pop(self.tts_working, None)
-        self.tts_working = None
-        self.ttsStatusChanged.emit()
-
-    def install_tts_model(self, model_id: str) -> None:
-        if self.tts_working is not None or model_id != "kokoro:v1":
-            return
-        self.tts_working = model_id
-        self._tts_cancel_flag.clear()
-        self.tts_states[model_id] = "downloading"
-        self.tts_progress[model_id] = 0.0
-        self.tts_errors.pop(model_id, None)
-        self.ttsStatusChanged.emit()
-
-        def _dl() -> None:
-            import httpx
-
-            kokoro_dir = DATA_DIR / "tts" / "kokoro"
-            kokoro_dir.mkdir(parents=True, exist_ok=True)
-            files = [
-                (
-                    "voices-v1.0.bin",
-                    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
-                    28_000_000,
-                ),
-                (
-                    "kokoro-v1.0.onnx",
-                    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx",
-                    325_000_000,
-                ),
-            ]
-            total_est = sum(f[2] for f in files)
-            done_bytes = 0
-            try:
-                with httpx.Client(timeout=60.0, follow_redirects=True) as client:
-                    for fname, url, est in files:
-                        dst = kokoro_dir / fname
-                        part = kokoro_dir / f"{fname}.part"
-                        if dst.exists() and dst.stat().st_size > est * 0.7:
-                            done_bytes += dst.stat().st_size
-                            self.tts_progress[model_id] = min(0.99, done_bytes / total_est)
-                            self.ttsStatusChanged.emit()
-                            continue
-                        with client.stream("GET", url) as resp:
-                            resp.raise_for_status()
-                            last_emit = 0.0
-                            with open(part, "wb") as fp:
-                                for chunk in resp.iter_bytes(chunk_size=131072):
-                                    if self._tts_cancel_flag.is_set():
-                                        part.unlink(missing_ok=True)
-                                        return
-                                    fp.write(chunk)
-                                    done_bytes += len(chunk)
-                                    now = time.monotonic()
-                                    if now - last_emit >= 0.15:
-                                        last_emit = now
-                                        self.tts_progress[model_id] = min(0.99, done_bytes / total_est)
-                                        self.ttsStatusChanged.emit()
-                        part.replace(dst)
-                self.tts_progress[model_id] = 1.0
-                self.tts_states[model_id] = "ready"
-                self.tts_model = model_id
-                self.save_settings()
-            except Exception as e:
-                self.tts_errors[model_id] = str(e)
-                self.tts_states[model_id] = "failed"
-            finally:
-                self.tts_working = None
-                self.ttsStatusChanged.emit()
 
         threading.Thread(target=_dl, daemon=True).start()

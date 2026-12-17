@@ -2,24 +2,18 @@
 
 from __future__ import annotations
 
-import math
-import shutil
-import subprocess
 import time
-from PyQt6.QtCore import QSize, QPoint, QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer
+from PyQt6.QtCore import QSize, QPoint, QPropertyAnimation, QRectF, Qt, QTimer
 from PyQt6.QtGui import (
     QRegion,
     QIcon,
     QPalette,
     QMouseEvent,
     QColor,
-    QImage,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
-    QRadialGradient,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -48,83 +42,6 @@ from .components import (
 )
 from .state import AppState, provider_named
 from .theme import BuddyState, Palette, Radius, Typography
-
-
-def _enable_x11_blur(widget: QWidget) -> None:
-    """Request compositor blur-behind on X11 (KWin / Picom) if available."""
-    if not shutil.which("xprop"):
-        return
-    try:
-        wid = int(widget.winId())
-        subprocess.Popen(
-            [
-                "xprop",
-                "-id",
-                str(wid),
-                "-f",
-                "_KDE_NET_WM_BLUR_BEHIND_REGION",
-                "32c",
-                "-set",
-                "_KDE_NET_WM_BLUR_BEHIND_REGION",
-                "0",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        pass
-
-
-class _GlassCard(QFrame):
-    """Real Gaussian-blurred backdrop glass container with subtle neutral rim animation."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.phase: float = 0.0
-        self.active_glow: bool = False
-        self.backdrop: QPixmap | None = None
-        self.backdrop_origin = QPoint()
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-
-    def paintEvent(self, event: object) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        r = QRectF(self.rect()).adjusted(0.6, 0.6, -0.6, -0.6)
-        rad = 20.0
-
-        clip = QPainterPath()
-        clip.addRoundedRect(r, rad, rad)
-        p.setClipPath(clip)
-
-        # Cover the raw desktop even if the compositor cannot blur windows.
-        p.fillRect(r, QColor(32, 32, 34))
-        if self.backdrop is not None and not self.backdrop.isNull():
-            p.drawPixmap(self.backdrop_origin - self.mapToGlobal(QPoint()), self.backdrop)
-
-        frost = QLinearGradient(0.0, 0.0, 0.0, r.height())
-        frost.setColorAt(0.0, QColor(34, 34, 36, 159))
-        frost.setColorAt(0.55, QColor(26, 26, 29, 149))
-        frost.setColorAt(1.0, QColor(27, 27, 29, 164))
-        p.fillRect(r, frost)
-
-        # Subtle animated specular glass sheen
-        cx = r.width() * (0.5 + 0.32 * math.cos(self.phase * 0.7))
-        cy = r.height() * (0.35 + 0.22 * math.sin(self.phase * 0.5))
-        sheen = QRadialGradient(cx, cy, max(r.width(), r.height()) * 0.68)
-        sheen.setColorAt(0.0, QColor(255, 255, 255, 7 if not self.active_glow else 15))
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(r, sheen)
-
-        p.setClipping(False)
-
-        # Crisp translucent glass border (brighter bottom/edges like Frosted Glass Effect)
-        rim = QLinearGradient(0.0, 0.0, 0.0, r.height())
-        rim.setColorAt(0.0, QColor(255, 255, 255, 61))
-        rim.setColorAt(0.5, QColor(255, 255, 255, 33))
-        rim.setColorAt(1.0, QColor(255, 255, 255, 42 if not self.active_glow else 80))
-        p.setPen(QPen(rim, 1.4))
-        p.drawRoundedRect(r, rad, rad)
 
 
 def _divider(dark: bool) -> QFrame:
@@ -296,7 +213,7 @@ class PopoverWindow(QWidget):
         self._root.setContentsMargins(0, 0, 0, 0)
         self._root.setSpacing(0)
 
-        self._card = _GlassCard(self)
+        self._card = QFrame(self)
         self._card_lay = QVBoxLayout(self._card)
         self._card_lay.setContentsMargins(0, 0, 0, 0)
         self._card_lay.setSpacing(0)
@@ -316,7 +233,9 @@ class PopoverWindow(QWidget):
 
     def _build_ui(self) -> None:
         dark = True
-        self._card.setStyleSheet("QFrame#PopoverCard { background: transparent; border: none; }")
+        self._card.setStyleSheet(
+            f"QFrame#PopoverCard {{ background: {Palette.surface.css(dark)}; border: 1px solid {Palette.hairlineStrong.css(dark)}; border-radius: {Radius.popover}px; }}"
+        )
         self._card.setObjectName("PopoverCard")
 
         # Header
@@ -725,69 +644,7 @@ class PopoverWindow(QWidget):
     def focus_input(self) -> None:
         self._ask_edit.setFocus()
 
-    def _capture_blurred_backdrop(self) -> None:
-        # Only keep blurred pixels in memory. Sample them as the panel moves.
-        from PIL import Image, ImageFilter
-
-        self._card.backdrop = None
-        screen = QApplication.screenAt(self.frameGeometry().center()) or self.screen()
-        if screen is None:
-            return
-        shot = screen.grabWindow(0)
-        if shot.isNull():
-            return
-        size = screen.geometry().size()
-        small = shot.scaled(
-            max(1, size.width() // 4),
-            max(1, size.height() // 4),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        image = small.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
-        raw = image.constBits().asstring(image.sizeInBytes())
-        pixels = Image.frombytes("RGBA", (image.width(), image.height()), raw)
-        blurred = pixels.filter(ImageFilter.GaussianBlur(3.5)).convert("RGB")
-        blurred = blurred.point([round(v * (1 - 0.27 * (v / 255) ** 2)) for v in range(256)] * 3)
-        data = blurred.tobytes()
-        result = QImage(data, blurred.width, blurred.height, blurred.width * 3, QImage.Format.Format_RGB888)
-        # Keep dark surfaces translucent while limiting glare over white pages.
-        self._card.backdrop_origin = screen.geometry().topLeft()
-        self._card.backdrop = QPixmap.fromImage(result.copy()).scaled(
-            size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
-        )
-
-    def moveEvent(self, event):
-        super().moveEvent(event)
-        if hasattr(self, "_card"):
-            self._card.update()
-
-    def hideEvent(self, event):
-        self._card.backdrop = None
-        super().hideEvent(event)
-
-    def showEvent(self, event: object) -> None:  # noqa: N802
-        self.setWindowOpacity(0.0)
-        self._capture_blurred_backdrop()
-        super().showEvent(event)  # type: ignore[arg-type]
-        _enable_x11_blur(self)
-        anim = QPropertyAnimation(self, b"windowOpacity", self)
-        anim.setDuration(180)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._fade_anim = anim
-        anim.start()
-
     def _tick_now(self) -> None:
-        if self.isVisible():
-            bs = self.state.buddy.state
-            self._card.active_glow = self.state.listening or bs in (
-                BuddyState.THINKING,
-                BuddyState.WORKING,
-                BuddyState.WAITING,
-            )
-            self._card.phase = (self._card.phase + (0.09 if self._card.active_glow else 0.04)) % (2.0 * math.pi)
-            self._card.update()
         if self.state.listening:
             self._mic_meter.setValue(int(min(1.0, max(0.0, self.state.buddy.mic_level)) * 100))
         cur = self.state.current
