@@ -11,6 +11,8 @@ public struct MediaFrame: Equatable, Sendable {
         case voice = 0x03
         /// Owner app -> local detector only. Never routed to Live or push-to-talk.
         case wake = 0x04
+        /// Local confirmation only. Payload starts with the 32-byte prompt ID.
+        case reply = 0x05
     }
 
     public static let headerSize = 13

@@ -165,9 +165,10 @@ public final class ClientSession {
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
-    /// Whether the app's microphone is capturing right now (push to talk
-    /// held, or Live on). The app owns the microphone, so it answers; nil
-    /// counts Live alone. Read on the main thread, where brain events land.
+    /// The app owns capture and checks automatic answers against its current microphone window.
+    public var replyWindowActive: ((String) -> Bool)?
+    public var onReplyWindow: ((String, Double) -> Void)?
+    public var onReplyClosed: ((String) -> Void)?
     public var microphoneOpen: (() -> Bool)?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
@@ -312,6 +313,7 @@ public final class ClientSession {
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
+            self?.onReplyClosed?(id)
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
@@ -521,6 +523,15 @@ public final class ClientSession {
         send("assistant.handsfree", ["enabled": enabled ? "yes" : "no", "token": token,
                                      "seconds": String(seconds), "phrase": phrase,
                                      "switchingToTalk": switchingToTalk ? "yes" : "no"])
+    }
+
+    public func sendReplyAudio(_ chunk: Data, seq: UInt32, id: String) {
+        guard brainVerified, config.ownerToken != nil, !stopped, id.utf8.count == 32 else { return }
+        connection.send(media: MediaFrame(kind: .reply, ts: clock.now(), seq: seq, payload: Data(id.utf8) + chunk))
+    }
+
+    public func endReplyWindow(_ id: String) {
+        send("assistant.replyClosed", ["id": id])
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32, wake: Bool = false) {
@@ -869,6 +880,7 @@ public final class ClientSession {
             guard brainVerified, config.ownerToken != nil, !stopped,
                   let data = try? env.payload([String: String].self),
                   let id = data["id"], let answer = data["answer"] else { return }
+            if data["automatic"] == "yes", replyWindowActive?(id) != true { return }
             overlay?.model.answerVoice(id: id, answer: answer)
         case "assistant.services", "assistant.offer", "assistant.state":
             if let data = try? env.payload([String: String].self) {
@@ -876,6 +888,7 @@ public final class ClientSession {
                 if env.type == "assistant.offer", let id = data["id"], data["voice"] == "yes",
                    brainVerified, config.ownerToken != nil, !stopped {
                     send("assistant.promptShown", ["id": id])
+                    onReplyWindow?(id, 10)
                 }
             }
         case EventType.sessionCreated:
@@ -1051,7 +1064,10 @@ public final class ClientSession {
             o.model.requestConfirm(id: r.confirm_id, summary: summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
                                    voiceAnswers: voice)
-            if voice { send("assistant.promptShown", ["id": r.confirm_id]) }
+            if voice {
+                send("assistant.promptShown", ["id": r.confirm_id])
+                onReplyWindow?(r.confirm_id, min(10, confirmCountdown, r.countdown_s))
+            }
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")

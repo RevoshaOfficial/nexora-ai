@@ -302,6 +302,7 @@ class Session:
         # loosen the brain's own settings; others can only tighten them.
         self.choices = control.Choices(self)
         self.handsfree = wake.HandsFree(self)
+        self.replies = wake.ReplyListener(self)
         self.owner = False
         self.health = self.health_task = None
         # (reason, brain time it was reported) while the client holds screen
@@ -428,12 +429,13 @@ class Session:
                 return key
         return None
 
-    async def answer_prompt(self, prompt, answer):
+    async def answer_prompt(self, prompt, answer, *, automatic=False):
         if not prompt or prompt != self.voice_prompt():
             await self.assistant_notice("No matching prompt to answer")
         elif prompt == self.confirm_key:
             # Only the Mac can approve, using the same countdown and guards as a click.
-            await self.emit("assistant.voiceAnswer", id=prompt, answer=answer)
+            await self.emit("assistant.voiceAnswer", id=prompt, answer=answer,
+                            **({"automatic": "yes"} if automatic else {}))
         else:
             choice = self.choices.pending[1] if answer == "yes" else "Cancel"
             await self.choices.choose({"id": prompt, "choice": choice})
@@ -457,6 +459,7 @@ class Session:
             self.pending.pop(key, None)
             if key == self.confirm_key:
                 self.confirm_key = self.shown_prompt = None
+                self.replies.close()
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -556,6 +559,9 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
+        if kind == 5:
+            self.replies.feed(payload)
+            return
         if kind == 4:
             self.handsfree.feed(payload)
             return
@@ -860,6 +866,10 @@ class Session:
                 key = d.get("id")
                 if key and key == self.pending_prompt() and self.voice_enabled():
                     self.shown_prompt = (key, time.monotonic())
+                    self.replies.shown(key)
+            case "assistant.replyClosed":
+                if d.get("id") == self.replies.key:
+                    self.replies.close()
             case "assistant.video.reply":
                 token = d.get("id")
                 if self.owner and isinstance(token, str) and token.startswith("video-"):
@@ -2061,6 +2071,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self.replies.close()
         self.browser_history.actions.clear()
         self.youtube_until = 0.0
         self.stop_music()
