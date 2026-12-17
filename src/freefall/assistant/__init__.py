@@ -267,7 +267,11 @@ class Router:
         if song := self.songs.get(norm(title)):
             return (song,)
         if self.match_music_files:
-            return music.matches(self.folders["music"], title)
+            paths = music.matches(self.folders["music"], title)
+            # Keep a real title and personal aliases ahead of this Whisper homophone.
+            if not paths and music.key(title) == "walker walker":
+                return music.matches(self.folders["music"], "waka waka")
+            return paths
         return ()
 
     def bare_song(self, request):

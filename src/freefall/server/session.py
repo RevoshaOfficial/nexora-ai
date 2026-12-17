@@ -26,7 +26,7 @@ from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import clean_transcript, heard_speech, is_stop, recovery_audio
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
@@ -638,16 +638,40 @@ class Session:
                 text = await early.take()
                 if text is not None and self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
-            if text is None:
-                # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
-            # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
-            # those are not a request, so nothing is planned for them.
+            # Noise tags are nonempty strings, but never usable early results.
+            local = router is not None and self.cfg.stt.split(":", 1)[0] == "whisper-local"
+            preview = text is not None
             text = clean_transcript(text)
+            audible = False
+            retried = False
+            if not text and (not preview or local):
+                audible = heard_speech(pcm, 24000)
+                if audible:
+                    stt = make_stt(self.cfg.stt, self.cfg)
+                    # Only retry on loopback. No extra call for a good result,
+                    # an empty mic stream, or a remote speech provider.
+                    retried = preview and local
+                    clip = recovery_audio(pcm, 24000) if retried else pcm
+                    text = clean_transcript(await stt.transcribe(clip, 24000))
+                    if not text and local and not retried and len(pcm) <= 48000 * 8:
+                        retried = True
+                        text = clean_transcript(await stt.transcribe(recovery_audio(pcm, 24000), 24000))
+            if local and (retried or not text):
+                router.record("Voice", clip_ms=len(pcm) // 48, retry=retried,
+                              reason="recovered" if text else "no_words" if audible else "quiet_input",
+                              handsfree=handsfree is not None)
             if handsfree is not None and not await self.handsfree.accept(router, text, handsfree):
                 return
             if not text:
-                await self.emit("error", code="audio", message="No speech heard")
+                message = "No speech heard"
+                if local:
+                    if len(pcm) < 9600:
+                        message = "Hold the talk keys while speaking"
+                    elif not audible:
+                        message = "Mic quiet · check Sound → Input"
+                    else:
+                        message = "Audio heard · words unclear, try again"
+                await self.emit("error", code="audio", message=message)
                 return
             failure = "Speech recognized. Task did not start."
             if router:

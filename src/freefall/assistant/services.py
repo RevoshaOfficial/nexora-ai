@@ -39,26 +39,6 @@ def listening(port):
         return False
 
 
-def vocabulary():
-    from . import load
-
-    try:
-        r = load(ROOT)
-        return ", ".join(
-            dict.fromkeys(
-                [
-                    "Yo Chat",
-                    *r.websites,
-                    *r.folders,
-                    *r.names.values(),
-                    *[name for name in r.phrases if " " not in name],
-                ]
-            )
-        )[:340]
-    except (ValueError, KeyError, TypeError, OSError):
-        return "Yo Chat, Blackboard, Gmail, Firefox, DaVinci Resolve, ChatGPT, Claude, Kitty, Calendar."
-
-
 def commands():
     return {
         SPEECH_PORT: [
@@ -73,8 +53,8 @@ def commands():
             "/v1/audio/transcriptions",
             "--language",
             "en",
-            "--prompt",
-            vocabulary(),
+            # Keep app names in the router. A list prompt can suppress
+            # leading verbs in short commands and bias quiet recordings.
             "--threads",
             "6",
         ],
