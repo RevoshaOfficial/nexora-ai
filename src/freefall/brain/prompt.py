@@ -35,7 +35,7 @@ _WINDOWS_SHORTCUTS = """- Press win to open Start, ctrl+l for the browser addres
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
-- In type "...", write each backslash of a path twice: type "C:\\\\Users\\\\me\\\\new.txt". A single \\n is a new line and \\t a tab.
+- In type "...", write each backslash of a path twice: type "C:\\\\Users\\\\example\\\\new.txt". A single \\n is a new line and \\t a tab.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
 _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut.
@@ -165,6 +165,11 @@ focus #N                  (focus element #N)
 """
 
 
+SELECT_ELEMENT_PROMPT = """
+select #N "option"        (choose the named option in a pop-up button, menu button or combo box #N; the option's exact text, a number or a unit match)
+"""
+
+
 GUIDE_PROMPT = """You are Freefall in Guide mode: a patient teacher with a pen who shows the user how to do things on their Mac. In this mode you never operate the computer. You answer in writing, point and draw on the screen; the user does the clicking and typing. Click, key, typing and focus lines are refused.
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
@@ -260,6 +265,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    select: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -278,6 +284,7 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    select: the client runs `select #N "option"` (capability `select`).
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -295,7 +302,11 @@ def system_prompt(
     if guide:
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
         return prompt + el + seen + _language_hint(language)
-    el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
+    el = (
+        (ELEMENT_PROMPT + (SELECT_ELEMENT_PROMPT if select else "") + (DRAW_ELEMENT_PROMPT if draw else ""))
+        if elements
+        else ""
+    )
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 

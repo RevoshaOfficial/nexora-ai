@@ -377,6 +377,12 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+    "blocked_target": "a dialog, a popover or a menu in the same app covers the target, so the click would "
+    "have hit the overlay instead of the element. Close it, or act on the dialog itself.",
+    "select_ambiguous": "no single option in that control matches the name, or several do. Open it with "
+    "press #N, read the menu items in the next element table and press the one you want.",
+    "select_failed": "select chooses an option in a pop-up button, menu button or combo box only, and the "
+    "choice did not take. Open the control with press #N and press the item, or use its coordinates.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
