@@ -1,6 +1,6 @@
 import Foundation
 @testable import FreefallClient
-import FreefallCore
+@testable import FreefallCore
 import Testing
 @testable import FreefallApp
 
@@ -76,6 +76,25 @@ private func doubaoLiveState(enabled: Bool = true) -> AppState {
 }
 
 @MainActor
+@Test func doubaoLiveRejectsAnOverriddenArkModelOnReconnect() throws {
+    let state = doubaoLiveState()
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    let session = ClientSession(config: SessionConfig())
+    state.session = session
+    state.wire(session)
+    state.live = true
+    session.events.connected(SessionCreated(session: "test", provider: "ark:ep-custom", decider: "local",
+                                             stt: "off", voice_local: false))
+    #expect(state.status == .connected && !state.live)
+    let refusal = try #require(state.doubaoLiveRefusal)
+    #expect(state.answer == refusal.full && state.answerIsProblem)
+    #expect(refusal.full.contains("config.toml") && refusal.full.contains("FREEFALL_PROVIDER"))
+    #expect(!refusal.full.contains("ep-custom"))
+    state.status = .off
+    #expect(state.doubaoLiveRefusal == nil)
+}
+
+@MainActor
 @Test func doubaoStopsOnModeChangeAndRespectsLocalSpeech() {
     let state = doubaoLiveState()
     state.mode = .background
@@ -134,12 +153,14 @@ private func doubaoLiveState(enabled: Bool = true) -> AppState {
     state.doubaoLive = true
     #expect(section.note.contains("voice clip") && !section.note.contains("stream"))
     #expect(settings.captureNote.contains("voice clip") && !settings.captureNote.contains("streams"))
+    #expect(settings.cloudSpeechNote.contains("Doubao Live") && settings.cloudSpeechNote.contains("On this Mac"))
     state.captureMode = .app
     #expect(settings.captureNote.contains("Only that app"))
     state.captureMode = .screen
     state.model = "ep-other"
     #expect(section.note.contains("stream") && !section.note.contains("Ark"))
     #expect(settings.captureNote.contains("streams") && !settings.captureNote.contains("Ark"))
+    #expect(!settings.cloudSpeechNote.contains("Doubao"))
 }
 
 /// A connected brain can also refuse Live after the app has started the mic.
