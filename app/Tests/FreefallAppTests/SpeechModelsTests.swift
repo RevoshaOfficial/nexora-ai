@@ -72,4 +72,24 @@ import Testing
         #expect(!picked)
         #expect(m.state("whisper:turbo") == .missing)
     }
+
+    @Test func cancelBeforeTheFirstProgressLineAllowsAnImmediateRetry() async throws {
+        let m = try models("""
+        if [ "$3" = "parakeet:v3" ]; then
+            sleep 1
+            touch "$0.completed"
+        fi
+        echo ready
+        """)
+        var picked: [String] = []
+        m.install("parakeet:v3") { picked.append("parakeet:v3") }
+        m.cancel()
+        m.install("whisper:small") { picked.append("whisper:small") }
+        await wait(m) { m.working == nil }
+        #expect(picked == ["whisper:small"])
+        #expect(m.state("parakeet:v3") == .missing)
+        #expect(m.state("whisper:small") == .ready)
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("tool.completed").path))
+    }
 }
