@@ -43,7 +43,7 @@ cd Yo-Chat
 ./scripts/install.sh --brain
 ./scripts/assistant setup
 ./scripts/assistant build
-open local/Freefall.app
+open local/YoChat.app
 ```
 
 The app still appears as **Freefall** in Finder and macOS permissions. After setup, open it directly. It starts Whisper and the local classifier and tries to connect to the SSH host `spark`. For visual tasks, follow the [Spark setup notes](https://github.com/SnakeCherry/Yo-Chat/blob/main/ASSISTANT.md#manage-from-the-freefall-folder).

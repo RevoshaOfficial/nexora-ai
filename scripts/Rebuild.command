@@ -1,5 +1,5 @@
 #!/bin/sh
-# Double-click to rebuild Yo Chat and reopen it. Output: local/Freefall.app
+# Double-click to rebuild Yo Chat and reopen it. Output: local/YoChat.app
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -9,8 +9,8 @@ sleep 1
 
 if ./scripts/assistant-build; then
     echo
-    echo "Built local/Freefall.app. Opening it..."
-    open local/Freefall.app
+    echo "Built local/YoChat.app. Opening it..."
+    open local/YoChat.app
     echo "Done. You can close this window."
 else
     echo
