@@ -157,25 +157,34 @@ def test_no_new_program_ships_for_the_start_menu():
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 
 
-def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
+def test_the_launcher_starts_the_floating_companion():
     assert START.isascii()
-    lines = [ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo"))]
-    body = "\n".join(lines)
-    # Start the brain only when no brain answers the connection check. The
-    # check runs on fake backends: no input hooks, no screen frame, and no
-    # sharing notice the user would never see (output goes to nul).
-    assert '"%CLIENT%" --fake >nul 2>&1\nif not errorlevel 1 goto ready' in body
-    assert '"%CLIENT%" --fake >nul 2>&1 && goto ready' in body
-    probes = re.findall(r'"%CLIENT%"[^\n]*>nul', body)
-    assert len(probes) == 2 and all("--fake" in p for p in probes), probes
-    # Says plainly, before anything, that the Windows preview does not act yet.
-    notice = START.index("It does not click or type yet.")
-    assert notice < START.index('"%CLIENT%"') and "plans each task and shows what it would do" in START
-    assert 'start "Freefall brain" /min "%HERE%freefall-brain.cmd"' in body
-    # A typed task stays text: delayed expansion, quotes dropped, one argument.
-    assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
-    assert '"!CLIENT!" --text "!TASK!"' in body
-    assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
+    body = "\n".join(
+        ln.strip() for ln in START.splitlines()
+        if ln.strip() and not ln.strip().lower().startswith(("rem", "echo"))
+    )
+    assert 'if not exist "%HERE%freefall-buddy.ps1"' in body
+    assert 'start "Freefall companion" powershell.exe -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "%HERE%freefall-buddy.ps1"' in body
+    buddy = (PKG / "freefall-buddy.ps1").read_text(encoding="utf-8")
+    assert 'ShowInTaskbar="False"' in buddy
+    assert 'Topmost="True"' in buddy
+    assert 'LIVE VOICE + DESKTOP CONTROL' in buddy
+    assert "Mute mic" in buddy and "Stop all" in buddy
+    assert "Stop-Process" not in buddy, "the companion must not kill unrelated applications"
+    # Visual states and speech bubbles are driven by actual Rust/brain events,
+    # not a timer pretending that work is happening.
+    assert "function Set-CompanionState" in buddy
+    assert "function Set-Bubble" in buddy
+    for state in ("LISTENING", "THINKING", "PLANNING", "ACTING", "OBSERVING",
+                  "SPEAKING", "WAITING", "PAUSED", "ERROR", "COMPLETED"):
+        assert state in buddy
+    assert "STATE: " in buddy and "USER: " in buddy and "ASSISTANT: " in buddy
+    assert "SPEECH_INTERRUPTED" in buddy and "AUDIO_ERROR" in buddy
+    assert 'x:Name="StateRing"' in buddy and 'x:Name="BubbleText"' in buddy
+    assert "function Move-BuddyNearPointer" in buddy
+    assert "GetCursorPos" in buddy and "GetWindowRect" in buddy and "SetWindowPos" in buddy
+    assert "Screen]::FromPoint" in buddy and "0x0011" in buddy  # monitor-aware, no activation
+    assert "$timer.Interval=[TimeSpan]::FromMilliseconds(40)" in buddy
 
 
 def test_ci_and_release_install_check_and_remove_the_msi():

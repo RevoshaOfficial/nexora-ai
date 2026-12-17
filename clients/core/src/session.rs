@@ -6,6 +6,8 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -60,6 +62,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: Arc<AtomicU32>,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -82,6 +85,12 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// Live session state and transcripts, consumed by the desktop companion UI.
+    pub live_states: Vec<crate::protocol::brain::LiveState>,
+    pub live_transcripts: Vec<crate::protocol::brain::LiveTranscript>,
+    pub live_activity: Vec<crate::protocol::brain::LiveActivity>,
+    /// Queued PCM16 24 kHz mono voice chunks from the brain (bounded).
+    pub voice_out: VecDeque<Vec<u8>>,
 }
 
 impl<T: Transport> Client<T> {
@@ -95,6 +104,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: Arc::new(AtomicU32::new(0)),
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -110,6 +120,10 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            live_states: Vec::new(),
+            live_transcripts: Vec::new(),
+            live_activity: Vec::new(),
+            voice_out: VecDeque::new(),
         }
     }
 
@@ -142,6 +156,8 @@ impl<T: Transport> Client<T> {
             CaptureScope::FullScreen { .. } => None,
         };
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
+        capabilities.push(CAPABILITIES[2].to_string()); // persistent Live voice/screen session
+        capabilities.push(CAPABILITIES[3].to_string()); // streamed PCM voice output
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
@@ -154,6 +170,11 @@ impl<T: Transport> Client<T> {
             displays[..=index].rotate_right(1);
         }
         let create = SessionCreate {
+            owner_token: if self.cfg.drive_consent {
+                std::env::var("FREEFALL_OWNER_TOKEN").ok()
+            } else {
+                None
+            },
             client: self.cfg.client_name.clone(),
             displays,
             modes,
@@ -176,6 +197,66 @@ impl<T: Transport> Client<T> {
             }
         }
         Err("no session.created from the brain".into())
+    }
+
+    /// Start the persistent Live voice/screen agent on this session.
+    pub fn start_live(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
+        self.send(
+            ev::LIVE_START,
+            &crate::protocol::brain::LiveStart {
+                provider: provider.map(str::to_string),
+                speak: Some(speak),
+            },
+        )
+    }
+
+    /// Stop Live without closing the underlying desktop session.
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// End one microphone utterance for the server's transcription pipeline.
+    pub fn send_audio_end(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    /// Stream one mono PCM16LE 24 kHz microphone chunk to the live agent.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if pcm.len() % 2 != 0 {
+            return Err("microphone audio must contain complete PCM16 samples".into());
+        }
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        let seq = self.audio_seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, pcm))
+    }
+
+    /// Stream microphone chunks from a dedicated thread while commands execute.
+    pub fn audio_sender(&self) -> Option<crate::transport::BinarySender> {
+        let send = self.t.binary_sender()?;
+        let seq = Arc::clone(&self.audio_seq);
+        let started = self.started;
+        Some(Arc::new(move |pcm: Vec<u8>| {
+            if pcm.len() % 2 != 0 {
+                return Err("microphone audio must contain complete PCM16 samples".into());
+            }
+            if pcm.is_empty() {
+                return Ok(());
+            }
+            let number = seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            send(media::encode(
+                MediaKind::AudioIn,
+                started.elapsed().as_secs_f64(),
+                number,
+                &pcm,
+            ))
+        }))
+    }
+    /// Take the next streamed voice chunk for the Windows audio output device.
+    pub fn take_voice_out(&mut self) -> Option<Vec<u8>> {
+        self.voice_out.pop_front()
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
@@ -291,7 +372,21 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(bytes)) => {
+                let (kind, _, _, payload) = media::decode(&bytes)?;
+                if kind == MediaKind::VoiceOut {
+                    if payload.len() % 2 != 0 {
+                        return Err("brain voice output is not complete PCM16 samples".into());
+                    }
+                    if !payload.is_empty() {
+                        if self.voice_out.len() >= 64 {
+                            self.voice_out.pop_front();
+                        }
+                        self.voice_out.push_back(payload.to_vec());
+                    }
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };
@@ -316,6 +411,12 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
+                for command in &c.cmds {
+                    // Expose only the action verb to the floating activity feed;
+                    // never echo typed text or field contents into the log.
+                    let tag = command.line.split_whitespace().next().unwrap_or("ACTION");
+                    self.log.push(format!("ACTION: {}", tag.to_ascii_uppercase()));
+                }
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
@@ -352,6 +453,24 @@ impl<T: Transport> Client<T> {
                         frame,
                     },
                 )?;
+            }
+            BrainEvent::LiveState(state) => {
+                self.live_states.push(state.clone());
+                if self.live_states.len() > 32 {
+                    self.live_states.remove(0);
+                }
+            }
+            BrainEvent::LiveTranscript(transcript) => {
+                self.live_transcripts.push(transcript.clone());
+                if self.live_transcripts.len() > 128 {
+                    self.live_transcripts.remove(0);
+                }
+            }
+            BrainEvent::LiveActivity(activity) => {
+                self.live_activity.push(activity.clone());
+                if self.live_activity.len() > 64 {
+                    self.live_activity.remove(0);
+                }
             }
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
@@ -466,6 +585,13 @@ impl<T: Transport> Client<T> {
     /// Let go of every key and button the agent holds (drive mode), as a stop
     /// does: a held mouse button goes back to where it went down first.
     /// Returns the names released; a failure is logged, never fatal.
+    /// Cancel queued desktop actions and release any held keys or buttons.
+    /// The currently executing native action finishes before this can run.
+    pub fn cancel_pending(&mut self) -> Vec<String> {
+        self.queue.clear();
+        self.wake = None;
+        self.release_input()
+    }
     pub fn release_input(&mut self) -> Vec<String> {
         self.release(true)
     }

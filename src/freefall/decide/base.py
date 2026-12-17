@@ -84,10 +84,12 @@ def addressed_to_agent() -> Question:
     return Question(
         name="addressed_to_agent",
         kind="predicate",
-        instructions=(
-            "Is this transcript chunk a request or instruction addressed to the computer "
-            "assistant (as opposed to background talk, a phone call, or the user talking "
-            "to someone else)?"
+        instructions=("Is this utterance clearly addressed to the desktop assistant, rather than "
+            "background speech from a video, TV, music, a phone call, or someone talking "
+            "to another person? Treat a direct greeting to the assistant (for example "
+            "'hi', 'hello', or 'hey') as addressed when it is clearly the user's turn to "
+            "speak. Treat explicit instructions to the computer as addressed. Do not "
+            "count quoted, narrated, or incidental speech as addressed."
         ),
     )
 

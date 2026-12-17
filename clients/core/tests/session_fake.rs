@@ -899,3 +899,49 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+#[test]
+fn persistent_live_session_streams_audio_and_tracks_agent_events() {
+    let (mut c, mut brain, _handles) = session(Mode::DryRun, false);
+
+    c.start_live(None, true).unwrap();
+    let live_start = brain.expect(ev::LIVE_START);
+    assert_eq!(live_start["speak"], true);
+
+    c.send_audio(&[1, 0, 2, 0]).unwrap();
+    let (kind, data) = brain.next();
+    assert_eq!(kind, "media");
+    assert_eq!(data["kind"], 2, "client microphone is media kind 2");
+    assert_eq!(
+        c.send_audio(&[1]).unwrap_err(),
+        "microphone audio must contain complete PCM16 samples"
+    );
+
+    brain
+        .0
+        .send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[9, 0, 8, 0]))
+        .unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(c.take_voice_out(), Some(vec![9, 0, 8, 0]));
+
+    brain.say(
+        ev::LIVE_STATE,
+        json!({"on": true, "provider": "gemini-live:gemini-4-live", "fps": 1.0, "audio_rate": 24000}),
+    );
+    c.pump(T).unwrap();
+    assert!(c.live_states.last().unwrap().on);
+
+    brain.say(
+        ev::LIVE_TRANSCRIPT,
+        json!({"role": "user", "text": "Open Notepad", "final": true}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(c.live_transcripts.last().unwrap().text, "Open Notepad");
+
+    brain.say(ev::LIVE_ACTIVITY, json!({"who": "user", "active": true}));
+    c.pump(T).unwrap();
+    assert!(c.live_activity.last().unwrap().active);
+
+    c.stop_live().unwrap();
+    brain.expect(ev::LIVE_STOP);
+}

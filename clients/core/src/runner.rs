@@ -27,6 +27,10 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    pub live_session: bool,
+    pub drive_consent: bool,
+    pub speak: bool,
+    pub voice_text: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -37,6 +41,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        live_session: false,
+        drive_consent: false,
+        speak: true,
+        voice_text: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -48,20 +56,25 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--live-session" => a.live_session = true,
+            "--drive-consent" => a.drive_consent = true,
+            "--silent" => a.speak = false,
+            "--voice-text" => {
+                a.voice_text = true;
+                a.speak = false;
+            }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    if a.mode == Mode::Drive && !a.drive_consent {
+        return Err("drive mode needs explicit desktop consent from the companion UI".into());
+    }
+    if a.drive_consent && a.mode != Mode::Drive {
+        return Err("--drive-consent is only valid with --mode drive".into());
+    }
+    if a.live_session && a.fake {
+        return Err("--live-session requires the real Windows audio and desktop backends".into());
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
@@ -69,8 +82,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: [--fake] [--live-session] [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--drive-consent] [--silent] [--private NAME] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -167,6 +179,7 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.drive_consent = a.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -332,6 +345,31 @@ mod tests {
                 .private
                 .as_deref(),
             Some("FixtureApp")
+        );
+    }
+    #[test]
+    fn live_session_requires_explicit_drive_consent_and_real_backends() {
+        let args = parse_args(&s(&["--live-session", "--mode", "drive", "--drive-consent"])).unwrap();
+        assert!(args.live_session);
+        assert!(args.drive_consent);
+        assert!(args.speak);
+        assert!(!args.voice_text);
+        let text_voice = parse_args(&s(&[
+            "--live-session",
+            "--voice-text",
+            "--mode",
+            "drive",
+            "--drive-consent",
+        ]))
+        .unwrap();
+        assert!(text_voice.voice_text);
+        assert!(!text_voice.speak);
+        assert!(parse_args(&s(&["--live-session", "--fake"])).is_err());
+        assert!(parse_args(&s(&["--drive-consent", "--mode", "dry-run"])).is_err());
+        assert!(
+            !parse_args(&s(&["--mode", "drive", "--drive-consent", "--silent"]))
+                .unwrap()
+                .speak
         );
     }
 }

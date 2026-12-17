@@ -137,6 +137,7 @@
       "required": ["mode", "modes"],
       "additionalProperties": false,
       "properties": {
+        "owner_token": {"type": "string", "minLength": 32, "maxLength": 256, "description": "Ephemeral local owner credential, consumed by the brain before session validation; never logged or persisted."},
         "client": {"type": "string", "maxLength": 128},
         "displays": {"type": "array", "items": {"$ref": "#/$defs/Display"}},
         "modes": {"type": "array", "items": {"enum": ["dry-run", "background", "drive", "guide"]}},

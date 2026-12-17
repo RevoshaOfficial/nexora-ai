@@ -14,8 +14,9 @@ SPEECH = b"\x00\x10\x00\xf0" * 80
 
 
 @pytest.fixture
-def session():
-    s = Session(Config(stt="openai-compatible:test"))
+def session(monkeypatch):
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"addressed_to_agent": 0.99}')
+    s = Session(Config(stt="openai-compatible:test", decider="fake"))
     s.emit = AsyncMock()
     yield s
     asyncio.run(s.close())
@@ -95,4 +96,16 @@ def test_error_after_transcription_does_not_blame_speech(session, text, action, 
     with patch.object(session, action, side_effect=RuntimeError("HTTP 503 private planner error")) as attempt:
         asyncio.run(session.listen(SPEECH))
         attempt.assert_awaited_once()
-    session.emit.assert_awaited_once_with("error", code="audio", message=message)
+    assert session.emit.await_args_list[0].args[0] == "live.transcript"
+    assert session.emit.await_args_list[0].kwargs == {"role": "user", "text": text, "final": True}
+    assert session.emit.await_args_list[1].args[0] == "error"
+    assert session.emit.await_args_list[1].kwargs == {"code": "audio", "message": message}
+
+
+def test_background_speech_is_filtered_by_decision_model(session, monkeypatch):
+    session.cfg.stt = "fake:hello"
+    session.start = AsyncMock()
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"addressed_to_agent": 0.12}')
+    asyncio.run(session.listen(SPEECH))
+    session.start.assert_not_awaited()
+    assert not any(call.args and call.args[0] == "live.transcript" for call in session.emit.await_args_list)

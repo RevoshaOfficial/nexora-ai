@@ -251,6 +251,10 @@ _CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
 def windows_deny(text: str) -> bool:
     """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
     escapes, as the Unix check drops a backslash before a letter."""
+    # Windows deny rules name ASCII commands; punctuation-only text cannot
+    # match and should not enter the regex engine.
+    if not any(ch.isascii() and ch.isalpha() for ch in text):
+        return False
     if WINDOWS_DENY_TEXT.search(text):
         return True
     return "^" in text and bool(WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
@@ -1168,7 +1172,8 @@ async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
         async with asyncio.timeout(60):
             # Keys typed before the prompt opened are discarded; a failed
             # discard raises, so it counts as no.
-            answer = await asyncio.to_thread(ask_line, prompt)
+            print(prompt, flush=True)
+            answer = await asyncio.to_thread(ask_line, "")
     except Exception:
         return False
     return answer.strip().lower() in {"y", "yes"}

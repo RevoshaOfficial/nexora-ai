@@ -17,6 +17,10 @@ and two sessions in one brain exclude each other like two processes do.
 from __future__ import annotations
 
 import os
+import ctypes
+import hashlib
+import threading
+from ctypes import wintypes
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -25,10 +29,6 @@ try:
     import fcntl
 except ImportError:  # Windows: msvcrt.locking below instead
     fcntl = None
-try:
-    import msvcrt
-except ImportError:  # macOS and Linux: fcntl.flock above
-    msvcrt = None
 
 FILE_NAME = "acting.lock"
 MESSAGE = (
@@ -61,6 +61,48 @@ def lock_path() -> Path:
     return Path.home() / ".freefall" / FILE_NAME
 
 
+_windows_process_lock = threading.Lock()
+
+
+def _open_windows_lock(path: Path):
+    """Acquire a per-user named mutex; the kernel abandons it if a process dies."""
+    if not _windows_process_lock.acquire(blocking=False):
+        raise AgentActing()
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_mutex = kernel32.CreateMutexW
+    create_mutex.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    create_mutex.restype = wintypes.HANDLE
+    identity = hashlib.sha256(str(path.resolve()).casefold().encode("utf-8")).hexdigest()
+    name = r"Local\FreefallActing-" + identity
+    handle = create_mutex(None, False, name)
+    if not handle:
+        error = ctypes.get_last_error()
+        _windows_process_lock.release()
+        raise LockUnavailable(OSError(error, os.strerror(error)))
+
+    wait = kernel32.WaitForSingleObject
+    wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    wait.restype = wintypes.DWORD
+    result = wait(handle, 0)
+    if result in (0, 0x80):  # WAIT_OBJECT_0 or WAIT_ABANDONED
+        return kernel32, handle
+    kernel32.CloseHandle(handle)
+    _windows_process_lock.release()
+    if result == 0x102:  # WAIT_TIMEOUT
+        raise AgentActing()
+    error = ctypes.get_last_error()
+    raise LockUnavailable(OSError(error, os.strerror(error)))
+
+
+def _release_windows_lock(kernel32, handle):
+    try:
+        kernel32.ReleaseMutex(handle)
+        kernel32.CloseHandle(handle)
+    finally:
+        _windows_process_lock.release()
+
+
 def _try_lock(fd: int) -> bool:
     if fcntl is not None:
         try:
@@ -68,14 +110,7 @@ def _try_lock(fd: int) -> bool:
         except BlockingIOError:
             return False
         return True
-    if msvcrt is not None:
-        os.lseek(fd, 0, os.SEEK_SET)
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
-        return True
-    return True  # no lock call on this system
+    return True  # Windows uses an exclusive CreateFile handle in acting().
 
 
 @contextmanager
@@ -85,17 +120,21 @@ def acting() -> Iterator[None]:
     path = lock_path()
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "nt":
+            kernel32, handle = _open_windows_lock(path)
+            try:
+                yield
+            finally:
+                _release_windows_lock(kernel32, handle)
+            return
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    except AgentActing:
+        raise
     except OSError as exc:
         raise LockUnavailable(exc) from None
     try:
         if not _try_lock(fd):
             raise AgentActing()
-        try:
-            yield
-        finally:
-            if fcntl is None and msvcrt is not None:
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        yield
     finally:
-        os.close(fd)  # closing releases a flock
+        os.close(fd)  # closing releases the POSIX flock

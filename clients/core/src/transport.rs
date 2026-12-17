@@ -7,6 +7,7 @@
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tungstenite::{Message, WebSocket};
@@ -20,9 +21,15 @@ pub enum Incoming {
     Closed,
 }
 
+pub type BinarySender = Arc<dyn Fn(Vec<u8>) -> Result<(), String> + Send + Sync>;
+
 pub trait Transport {
     fn send_text(&mut self, text: String) -> Result<(), String>;
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String>;
+    /// Thread-safe sender for continuous media while commands execute.
+    fn binary_sender(&self) -> Option<BinarySender> {
+        None
+    }
     /// None when nothing arrived within `timeout`.
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String>;
 }
@@ -54,7 +61,7 @@ pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
 }
 
 pub struct WsTransport {
-    ws: WebSocket<TcpStream>,
+    ws: Arc<Mutex<WebSocket<TcpStream>>>,
 }
 
 impl WsTransport {
@@ -64,24 +71,44 @@ impl WsTransport {
         stream.set_nodelay(true).ok();
         stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
         let (ws, _resp) = tungstenite::client::client(url, stream).map_err(|e| format!("handshake failed: {e}"))?;
-        Ok(WsTransport { ws })
+        Ok(WsTransport {
+            ws: Arc::new(Mutex::new(ws)),
+        })
     }
 }
 
 impl Transport for WsTransport {
     fn send_text(&mut self, text: String) -> Result<(), String> {
-        self.ws.send(Message::text(text)).map_err(|e| e.to_string())
+        self.ws
+            .lock()
+            .map_err(|_| "brain transport lock poisoned")?
+            .send(Message::text(text))
+            .map_err(|e| e.to_string())
     }
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.ws.send(Message::binary(bytes)).map_err(|e| e.to_string())
+        self.ws
+            .lock()
+            .map_err(|_| "brain transport lock poisoned")?
+            .send(Message::binary(bytes))
+            .map_err(|e| e.to_string())
+    }
+    fn binary_sender(&self) -> Option<BinarySender> {
+        let shared = Arc::clone(&self.ws);
+        Some(Arc::new(move |bytes| {
+            shared
+                .lock()
+                .map_err(|_| "brain transport lock poisoned")?
+                .send(Message::binary(bytes))
+                .map_err(|e| e.to_string())
+        }))
     }
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
-        self.ws
-            .get_mut()
+        let mut ws = self.ws.lock().map_err(|_| "brain transport lock poisoned")?;
+        ws.get_mut()
             .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
             .map_err(|e| e.to_string())?;
         loop {
-            return match self.ws.read() {
+            return match ws.read() {
                 Ok(Message::Text(t)) => Ok(Some(Incoming::Text(t.as_str().to_string()))),
                 Ok(Message::Binary(b)) => Ok(Some(Incoming::Binary(b.to_vec()))),
                 Ok(Message::Close(_)) => Ok(Some(Incoming::Closed)),

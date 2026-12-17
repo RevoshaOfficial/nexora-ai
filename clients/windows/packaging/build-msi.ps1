@@ -39,6 +39,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+# MCP-launched PowerShell may omit Windows shell variables used by NuGet/WiX.
+if (-not $env:ProgramData) { $env:ProgramData = Join-Path $env:SystemDrive "ProgramData" }
+if (-not $env:ProgramFiles) { $env:ProgramFiles = Join-Path $env:SystemDrive "Program Files" }
+if (-not $env:CommonProgramFiles) { $env:CommonProgramFiles = Join-Path $env:ProgramFiles "Common Files" }
+if (-not $env:NUGET_CLI_HOME) { $env:NUGET_CLI_HOME = $env:USERPROFILE }
+if (-not $env:NUGET_PACKAGES) { $env:NUGET_PACKAGES = Join-Path $env:LOCALAPPDATA "NuGet\Packages" }
 
 $Here = $PSScriptRoot
 $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
@@ -55,12 +61,20 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  $PreviousErrorActionPreference = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $CargoOutput = & cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows 2>&1
+  } finally {
+    $ErrorActionPreference = $PreviousErrorActionPreference
+  }
+  $CargoOutput | ForEach-Object { Write-Host $_ }
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
+Copy-Item -LiteralPath (Join-Path $Here 'freefall-buddy.ps1') -Destination $Stage
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -101,6 +115,7 @@ $PsfThumbprints = @(
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
   "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+  "667BBA1E1F478221AA65DE4F75187A751B03A453" = "Microsoft Windows"  # Microsoft Windows Production PCA 2026
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
