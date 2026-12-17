@@ -89,6 +89,73 @@ import Testing
         #expect(KeyCheck.request(provider: "OpenCode", key: "   ") == nil)
     }
 
+    @Test func modelScanRequestsEachPlansListEndpointWithTheKey() throws {
+        let models = try #require(OpenCode.modelsRequest(plan: .models, connectionBaseURL: nil, key: " oc_sk_test "))
+        #expect(models.url?.absoluteString == "https://opencode.ai/inference/v1/models")
+        #expect(models.value(forHTTPHeaderField: "Authorization") == "Bearer oc_sk_test")
+        #expect(models.httpMethod == "GET")
+        let go = try #require(OpenCode.modelsRequest(plan: .go, connectionBaseURL: nil, key: "k"))
+        #expect(go.url?.absoluteString == "https://opencode.ai/inference/go/v1/models")
+        let base = "https://opencode.ai/inference/custom/conn_abc"
+        let provider = try #require(OpenCode.modelsRequest(plan: .provider, connectionBaseURL: base, key: "k"))
+        #expect(provider.url?.absoluteString == "https://opencode.ai/console/api/v1/models")
+        #expect(OpenCode.modelsRequest(plan: .provider, connectionBaseURL: nil, key: "k") == nil)
+        #expect(OpenCode.modelsRequest(plan: .models, connectionBaseURL: nil, key: "  ") == nil)
+    }
+
+    @Test func parseInferenceModelsKeepsChatModelsAndCapabilities() throws {
+        let json = """
+        {"object":"list","data":[
+          {"id":"zeta","name":"Zeta","type":"chat","modalities":{"input":["text","image/jpeg"]},
+           "capabilities":{"tools":{"supported":true}}},
+          {"id":"alpha","name":"Alpha","type":"chat","modalities":{"input":["text"]},
+           "capabilities":{"tools":{"supported":false}}},
+          {"id":"embed","name":"Embed","type":"embedding","modalities":{"input":["text"]}},
+          {"id":"novision","type":"chat"}
+        ]}
+        """
+        let models = try OpenCode.parseModels(plan: .models, data: Data(json.utf8))
+        #expect(models.map(\.id) == ["alpha", "novision", "zeta"])
+        let zeta = try #require(models.first { $0.id == "zeta" })
+        #expect(zeta.name == "Zeta" && zeta.vision && zeta.tools && zeta.tags == ["images", "tools"])
+        let novision = try #require(models.first { $0.id == "novision" })
+        #expect(novision.name == "novision" && !novision.vision && !novision.tools)
+    }
+
+    @Test func parseConsoleModelsFiltersAProviderConnection() throws {
+        let connection = "https://opencode.ai/inference/custom/conn_abc"
+        let json = """
+        {
+          "opencode": {"id":"opencode","name":"Acme / OpenCode","models":{
+            "claude-haiku-5-5":{"id":"claude-haiku-5-5","name":"Claude Haiku 5.5","type":"chat",
+              "modalities":{"input":["text","image/png"]},"capabilities":{"tools":{"supported":true}},
+              "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/openai/v1"}}}
+          }},
+          "console-mine": {"id":"console-mine","name":"Acme / Mine","models":{
+            "deepseek-v4.1-flash":{"id":"deepseek-v4.1-flash","name":"DeepSeek","type":"chat",
+              "modalities":{"input":["text","image/jpeg"]},"capabilities":{"tools":{"supported":true}},
+              "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/custom/conn_abc"}}}
+          }}
+        }
+        """
+        let all = try OpenCode.parseModels(plan: .provider, data: Data(json.utf8))
+        #expect(all.map(\.id) == ["claude-haiku-5-5", "deepseek-v4.1-flash"])
+        let filtered = try OpenCode.parseModels(plan: .provider, data: Data(json.utf8), connectionBaseURL: connection)
+        #expect(filtered.map(\.id) == ["deepseek-v4.1-flash"])
+        let other = try OpenCode.parseModels(plan: .provider, data: Data(json.utf8),
+                                             connectionBaseURL: "https://opencode.ai/inference/custom/conn_other")
+        #expect(other.isEmpty)
+    }
+
+    @Test func parseRejectsNonModelAnswers() {
+        #expect(throws: OpenCodeModelsError.noModelList) {
+            try OpenCode.parseModels(plan: .models, data: Data("{\"error\":\"nope\"}".utf8))
+        }
+        #expect(throws: OpenCodeModelsError.notJSON) {
+            try OpenCode.parseModels(plan: .models, data: Data("not json".utf8))
+        }
+    }
+
     @Test func openCodeKeyShapeIsRedacted() {
         let t = BrainLaunch.redact("bad key oc_sk_AbCdEf0123456789xyz here", secrets: [])
         #expect(!t.contains("oc_sk_") && t == "bad key [redacted] here")

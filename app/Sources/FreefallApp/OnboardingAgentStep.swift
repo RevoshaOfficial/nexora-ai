@@ -303,6 +303,7 @@ extension OnboardingView {
                        selection: Binding(get: { state.openCodePlan }, set: { plan in
                            state.openCodePlan = plan
                            state.applyBrainSettings()
+                           state.scanOpenCodeModels()
                        }))
             Text(state.openCodePlan.detail).font(.callout).foregroundStyle(OB.ink2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -316,7 +317,10 @@ extension OnboardingView {
                         TextField("Connection URL or ID", text: $state.openCodeProviderURL)
                             .font(.system(.body, design: .monospaced))
                             .textFieldStyle(.roundedBorder).frame(width: 320)
-                            .onSubmit { state.applyBrainSettings() }
+                            .onSubmit {
+                                state.applyBrainSettings()
+                                state.scanOpenCodeModels()
+                            }
                     }
                 }
                 .obControl("OpenCode connection URL",
@@ -327,6 +331,7 @@ extension OnboardingView {
                         .font(.callout).foregroundStyle(OB.accentText).obLabel("Invalid OpenCode connection URL")
                 }
             }
+            OpenCodeModelChooser(state: state, onboarding: true)
         }
     }
 

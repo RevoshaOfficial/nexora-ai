@@ -197,6 +197,7 @@ struct SettingsView: View {
             Picker("OpenCode plan", selection: Binding(get: { state.openCodePlan }, set: { plan in
                 state.openCodePlan = plan
                 state.brainSettingsChanged()
+                state.scanOpenCodeModels()
             })) {
                 ForEach(OpenCodePlan.allCases, id: \.self) { Text($0.title).tag($0) }
             }
@@ -205,7 +206,10 @@ struct SettingsView: View {
             if state.openCodePlan == .provider {
                 TextField("Connection URL or ID", text: $state.openCodeProviderURL)
                     .font(T.mono).textFieldStyle(.roundedBorder)
-                    .onSubmit { state.brainSettingsChanged() }
+                    .onSubmit {
+                        state.brainSettingsChanged()
+                        state.scanOpenCodeModels()
+                    }
                 if !state.openCodeProviderURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    OpenCode.connectionBaseURL(state.openCodeProviderURL) == nil {
                     Text("Use the Console API URL from OpenCode Console > Providers (https://opencode.ai/inference/custom/conn_...) or just the connection id.")
@@ -215,6 +219,7 @@ struct SettingsView: View {
                         .font(T.caption).foregroundStyle(P.ink3)
                 }
             }
+            OpenCodeModelChooser(state: state)
             Text("Use an OpenCode API key from Console > Account > Personal API keys (or a service account key). OpenCode Models draws on workspace credits; Go covers Go, Go Plus and Go Teams.")
                 .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
         }
