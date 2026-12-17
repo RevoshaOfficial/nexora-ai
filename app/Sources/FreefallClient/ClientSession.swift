@@ -935,12 +935,14 @@ public final class ClientSession {
             if let t = try? env.payload(LiveTranscript.self) {
                 if t.role == "user" { overlay?.model.transcript(t.text) }
                 else if live == nil && t.final == true {
-                    if !t.text.hasPrefix("Heard “") {
+                    if t.text.hasPrefix("Heard “") {
+                        if overlay?.model.voiceCaption == nil { overlay?.model.caption(t.text, stage: "HEARD") }
+                    } else {
                         let done = ["Opened ", "Closed ", "Done ·", "Saved ", "Paused ", "Music paused",
                                     "Music resumed", "Volume ", "Shortcut sent", "You’re welcome"]
                         let stage = done.contains(where: { t.text.hasPrefix($0) }) ? "DONE"
                             : t.text.contains("?") ? "CLARIFY" : "YO CHAT"
-                        overlay?.model.caption(t.text, stage: stage)
+                        overlay?.model.caption(BuddyModel.VoiceCaption.message(t.text), stage: stage)
                     }
                 } else { overlay?.model.say(t.text) }
                 events.liveTranscript(t)

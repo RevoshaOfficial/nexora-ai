@@ -673,6 +673,8 @@ class Session:
                 if self.owner and router.settings.get("timings") and os.getenv("FREEFALL_ASSISTANT_SPARK") == "1":
                     with suppress(Exception):  # a failed observer cannot block a voice command
                         shadow100.observe(text, pcm, started, handsfree is not None)
+                caption = wake.caption_text(text)
+                await self.emit("assistant.caption", heard=caption)
                 if caption == text and re.match(r"^(?:open|launch|switch to) [\w .'-]{1,48}$", clean, re.I):
                     await self.assistant_notice(f"Heard “{text[:70]}”")
                 if not self.turn_busy():

@@ -101,6 +101,21 @@ public final class BuddyModel: ObservableObject {
         public let heard: String
         public let status: String
         let until: Double
+        var start: Double { until - 4 }
+
+        static func message(_ text: String) -> String {
+            let suffix = "? · Choose in Freefall"
+            guard text.hasPrefix("Open "), text.hasSuffix(suffix) else {
+                return text.replacingOccurrences(of: " · Choose in Freefall", with: " · Choose in YoChat")
+            }
+            return "Did you mean " + text.dropFirst(5).dropLast(suffix.count) + "? · Choose in YoChat"
+        }
+
+        func visible(at time: Double, reduce: Bool) -> String {
+            guard !reduce, !status.isEmpty else { return status }
+            let step = min(0.015, 0.75 / Double(status.count))
+            return String(status.prefix(max(1, Int((time - start) / step) + 1)))
+        }
     }
     @Published public private(set) var voiceCaption: VoiceCaption?
 

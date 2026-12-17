@@ -92,27 +92,11 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
-            // Anchor voice feedback to the main screen, independent of the cursor,
-            // pointer-following preference, click targets and confirmation controls.
-            if origin == .zero, let caption = model.voiceCaption {
-                VStack(spacing: 4) {
-                    HStack(spacing: 6) {
-                        Circle().fill(Theme.Palette.canopy).frame(width: 8, height: 8)
-                        Text(caption.stage).font(.system(size: 11, weight: .bold)).tracking(1)
-                    }
-                    if !caption.heard.isEmpty {
-                        Text(caption.heard).font(.system(size: 15, weight: .semibold)).lineLimit(2)
-                    }
-                    Text(caption.status).font(.system(size: 14, weight: .medium)).lineLimit(2)
-                }
-                .multilineTextAlignment(.center)
-                .foregroundStyle(Color(nsColor: NSColor(hex: 0x1E2340)))
-                .padding(.horizontal, 20).padding(.vertical, 11)
-                .frame(maxWidth: min(460, size.width - 32))
-                .background(Color(nsColor: NSColor(hex: 0xDCEBFF)), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(nsColor: NSColor(hex: 0xFF6FB5)), lineWidth: 2))
-                .position(x: size.width / 2, y: size.height - 108)
-                .allowsHitTesting(false)
+            if origin == .zero, model.confirm == nil, let caption = model.voiceCaption {
+                VoiceCard(caption: caption, time: pose.time)
+                    .frame(width: min(400, max(1, size.width - 32)))
+                    .position(x: size.width / 2, y: max(80, size.height - 136))
+                    .allowsHitTesting(false)
             }
             if onThisScreen {
                 if model.visible {
