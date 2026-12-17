@@ -1013,3 +1013,45 @@ def test_browser_classifier_is_constrained_and_scoped(router, monkeypatch):
     assert asyncio.run(router.route(text, contextual=True, app="Firefox"))[0] == intent
     assert asyncio.run(router.route(text, contextual=True, app="Safari"))[1] == "Spark"
     assert post.await_count == 2
+
+
+def test_parallel_formats_and_failure_captions(router, monkeypatch):
+    from pathlib import Path
+    from freefall.assistant import download
+
+    root = assistant.ROOT
+    monkeypatch.setattr(download, "ROOT", root)
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(Path, "home", lambda: root)
+    router.folders["music"] = str(root)
+    binary = root / ".local/bin/yt-dlp"
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o700)
+    running = set()
+    both = asyncio.Event()
+
+    async def launch(*args, **opts):
+        fmt = args[args.index("-t") + 1]
+        running.add(fmt)
+        if len(running) == 2:
+            both.set()
+        await both.wait()
+        if fmt == "mp3":
+            (Path(opts["cwd"]) / "Track [B402rKl4bUg].mp3").write_bytes(b"audio")
+        code = int(fmt == "mp4")
+        return SimpleNamespace(returncode=code, wait=AsyncMock(return_value=code))
+
+    async def go():
+        async with client("drive") as (_, s):
+            monkeypatch.setattr(download.asyncio, "create_subprocess_exec", launch)
+            monkeypatch.setattr(s, "assistant_notice", AsyncMock())
+            for fmt in ("mp3", "mp4"):
+                await s.start(f"download https://youtu.be/B402rKl4bUg as {fmt}", user=True)
+            await asyncio.gather(*s.downloads.values())
+            assert running == {"mp3", "mp4"}
+            messages = [call.args[0] for call in s.assistant_notice.await_args_list]
+            for prefix in ("Downloading one MP3", "Downloading one MP4", "Saved MP3", "MP4 download failed"):
+                assert any(m.startswith(prefix) for m in messages)
+            assert not list(root.glob(".yochat-*")) and not list(root.glob("*.mp4"))
+
+    asyncio.run(asyncio.wait_for(go(), 5))
