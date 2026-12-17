@@ -220,7 +220,17 @@ _PT_KEYS = (
     (re.compile(r"\bseta\s+(?:para\s+(?:a\s+)?|pra\s+)?direita\b", re.I), "right"),
     (re.compile(r"\bespa[cç]o\b", re.I), "space"),
 )
-_PT_DOWN_UP = re.compile(r"^(?:(desc(?:e|a|er)|des[cç]a)|(sobe|suba|subir))\b", re.I)
+# "desce", "desce a página". A number right after "a página" may name a page
+# ("desce a página 3"), so that form is left to the model.
+_PT_DOWN_UP = re.compile(
+    r"^(?:(desc(?:e|a|er)|des[cç]a)|(sobe|suba|subir))\b(?:\s+a\s+(?:p[aá]gina|tela)\b(?!\s+\d))?", re.I
+)
+# "rola um pouco pra baixo" is read as "rola pra baixo um pouco".
+_PT_AMOUNT_FIRST = re.compile(
+    r"^(\S+(?:\s+a\s+(?:tela|p[aá]gina))?)\s+(um\s+pouco|um\s+pouquinho|bastante|muito|mais)"
+    r"\s+((?:para|pra)\s+(?:baixo|cima))$",
+    re.I,
+)
 _PT_PAGES = r"(meia|uma|duas|tr[eê]s|quatro|cinco|\d{1,2})\s+p[aá]ginas?"
 _PT_SCROLL = re.compile(
     r"^(?:rol(?:e|a|ar)|desliz(?:e|a|ar))(?:\s+a\s+(?:tela|p[aá]gina))?\s+(?:para|pra)\s+(baixo|cima)"
@@ -343,6 +353,7 @@ def _from_portuguese(request: str):
             return _NOT_INSTANT
         return "open " + name
     low = _PT_DOWN_UP.sub(lambda m: "rolar para " + ("baixo" if m[1] else "cima"), low, count=1)
+    low = _PT_AMOUNT_FIRST.sub(r"\1 \3 \2", low)
     if m := _PT_SCROLL.match(low):
         direction = "down" if m[1] == "baixo" else "up"
         if m[2]:
