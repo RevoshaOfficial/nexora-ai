@@ -561,11 +561,13 @@ impl Host {
             Some(SpeechLine::Error(why)) => {
                 speech.installing = false;
                 speech.progress = 0.0;
+                note(&self.app_log, &format!("speech download: {why}"));
                 notice = Some(("error", why));
             }
             None => {
                 speech.installing = false;
                 speech.progress = 0.0;
+                note(&self.app_log, "speech download: ended without an answer");
             }
         }
         let ready = speech.ready;
