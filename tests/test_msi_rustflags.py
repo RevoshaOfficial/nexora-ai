@@ -39,10 +39,18 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
             ConvertTo-Json -Compress
     }
     function Invoke-WebRequest { throw 'stopped before download' }
-    function python { $global:LASTEXITCODE = 0 }
+    function check_python {
+        if ($args -notcontains 'imports') { throw 'missing imports arg' }
+        $target = $args[-1]
+        $suffix = [IO.Path]::Combine('bin', 'freefall-windows.exe')
+        if (-not $target.EndsWith($suffix) -or -not (Test-Path -LiteralPath $target)) {
+            throw "missing staged exe: $target"
+        }
+        $global:LASTEXITCODE = 0
+    }
     $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
     try {
-        & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64)
+        & .\clients\windows\packaging\build-msi.ps1 -HostPython check_python -PythonSha256 ('0' * 64)
     } catch {
         if ($_.Exception.Message -ne $expected[$env:CARGO_OUTCOME]) { throw }
         if ($observed -notlike '*--remap-path-prefix=*=freefall*--remap-path-prefix=*=cargo*') {

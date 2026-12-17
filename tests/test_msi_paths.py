@@ -35,10 +35,18 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
             ConvertTo-Json -Compress
     }
     function Invoke-WebRequest { throw 'stopped before download' }
-    function python { $global:LASTEXITCODE = 0 }
+    function check_python {
+        if ($args -notcontains 'imports') { throw 'missing imports arg' }
+        $target = $args[-1]
+        $suffix = [IO.Path]::Combine('bin', 'freefall-windows.exe')
+        if (-not $target.EndsWith($suffix) -or -not (Test-Path -LiteralPath $target)) {
+            throw "missing staged exe: $target"
+        }
+        $global:LASTEXITCODE = 0
+    }
     try {
         $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
-        & $script -PythonUrl offline -PythonSha256 ('0' * 64)
+        & $script -HostPython check_python -PythonSha256 ('0' * 64)
     } catch {
         if ($_.Exception.Message -ne 'stopped before download') { throw }
         exit 0
