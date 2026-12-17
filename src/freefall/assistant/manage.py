@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import platform
+from pathlib import Path
 import shutil
 import signal
 import subprocess
@@ -41,6 +42,22 @@ def verify(path, digest):
     with path.open("rb") as f:
         if hashlib.file_digest(f, "sha256").hexdigest() != digest:
             raise SystemExit(f"Checksum mismatch for {path}")
+
+
+SILERO = ROOT / "models/wake/silero_vad.onnx"
+SILERO_SOURCE = Path("/Applications/OpenWhispr.app/Contents/Resources/bin/diarization-models/silero_vad.onnx")
+SILERO_HASH = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+
+
+def install_silero():
+    if not SILERO.exists():
+        if not SILERO_SOURCE.exists() or hashlib.sha256(SILERO_SOURCE.read_bytes()).hexdigest() != SILERO_HASH:
+            print("Compatible Silero model unavailable. Using energy detection.")
+            return False
+        SILERO.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SILERO_SOURCE, SILERO)
+    verify(SILERO, SILERO_HASH)
+    return True
 
 
 def install_wake():
@@ -105,6 +122,8 @@ def setup():
     install_wake()
     versions = {p.name: {"url": u, "sha256": h} for p, (u, h) in FILES.items()}
     versions["sherpa-onnx"] = "2.0.4"
+    if install_silero():
+        versions[SILERO.name] = {"source": "OpenWhispr local installation", "sha256": SILERO_HASH}
     versions.update(
         {p.name: {"source": "OpenWhispr local installation", "sha256": h} for p, (_, h) in WHISPER_SOURCES.items()}
     )
@@ -272,6 +291,7 @@ def main(args):
         case ["stop"]:
             stop()
         case ["status"] | ["models", "list"]:
+            print("Speech detection:", "Silero" if SILERO.is_file() else "Energy")
             print("Yo Chat:", "installed" if (ROOT / "models/wake/tokens.txt").exists() else "absent")
             print("qwen3-4b:", "installed" if MODEL.exists() else "absent", "router PID:", running())
         case ["validate"]:
