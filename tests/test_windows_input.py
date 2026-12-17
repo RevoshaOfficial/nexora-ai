@@ -175,6 +175,8 @@ def test_backend_factory_selects_by_platform():
         ("中" * 19 + "\r\nnext", 1),
         ("x" * 39 + "\r\n", 1),
         ("x" * 19 + "\r\n" + "y" * 17 + "\r\nend", 2),
+        # A trailing zero-width joiner must not pull the CR into the preceding event.
+        ("x" * 18 + "\u200d\r\nnext", 1),
         ("x" * 19 + "\rA\nB", 2),
     ],
 )
