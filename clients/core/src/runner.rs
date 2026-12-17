@@ -16,7 +16,8 @@ use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{Client, ClientConfig, UserMonitor};
+use crate::safety::Decision;
+use crate::session::{Client, ClientConfig, ConfirmHook, Launcher, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -183,6 +184,9 @@ pub enum RunEvent {
     BrainError { code: String, message: String },
     /// Esc twice (or the app's Stop, which is the same): everything stopped.
     Stopped,
+    /// The user moved the mouse or typed while the agent worked: the task
+    /// stopped and the user has control (a live session goes on).
+    TakenOver,
 }
 
 impl RunEvent {
@@ -225,6 +229,21 @@ pub fn run_with_events(
     a: &Args,
     backends: Backends,
     hooks: RunHooks,
+    output: impl FnMut(String),
+    events: impl FnMut(RunEvent),
+) -> Result<(), String> {
+    run_as_owner(client_name, a, backends, hooks, None, output, events)
+}
+
+/// [`run_with_events`] for the app that started the brain: `owner` is the
+/// (nonce, proof) of its owner token, which a brain started with a token
+/// asks of every session.
+pub fn run_as_owner(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
+    owner: Option<(String, String)>,
     mut output: impl FnMut(String),
     mut events: impl FnMut(RunEvent),
 ) -> Result<(), String> {
@@ -234,6 +253,7 @@ pub fn run_with_events(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.owner = owner;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -293,6 +313,132 @@ pub fn run_with_events(
         output(format!("released: {}", released.join(", ")));
     }
     outcome
+}
+
+/// What the app sends into a live session.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionInput {
+    /// A request, typed or transcribed: a new task, a follow-up, or a
+    /// redirect of the running one (the brain stops it and starts this).
+    Text(String),
+    /// Stop the running task; the session stays open.
+    StopTask,
+    /// End the session.
+    End,
+}
+
+/// A live session's settings (the Windows app).
+pub struct SessionOptions {
+    pub brain: String,
+    pub mode: Mode,
+    /// The user's recorded consent to Drive.
+    pub drive_consent: bool,
+    /// (nonce, proof) of the owner token the app started the brain with.
+    pub owner: Option<(String, String)>,
+    /// Checks the brain's owner answer in session.created. A brain that
+    /// cannot prove it is the one the app started gets no session.
+    pub verify_owner: Option<Box<dyn Fn(Option<&str>) -> bool>>,
+}
+
+/// The app's side of a live session.
+pub struct SessionHooks {
+    pub user_events: UserMonitor,
+    /// The next input from the app, if any (never blocks).
+    pub inbox: Box<dyn FnMut() -> Option<SessionInput>>,
+    pub confirm: ConfirmHook,
+    pub launcher: Launcher,
+}
+
+/// A live session: connect once, then take requests until the app ends it or
+/// the user presses Esc twice. Frames are captured only while a task runs.
+pub fn run_session(
+    client_name: &str,
+    o: SessionOptions,
+    backends: Backends,
+    hooks: SessionHooks,
+    mut events: impl FnMut(RunEvent),
+) -> Result<(), String> {
+    let mut cfg = ClientConfig::new(client_name);
+    cfg.mode = o.mode;
+    cfg.drive_consent = o.drive_consent;
+    cfg.confirmations = true;
+    cfg.owner = o.owner;
+    let t = WsTransport::connect(&o.brain, Duration::from_secs(5))?;
+    let mut c = Client::new(cfg, t, backends);
+    c.set_user_monitor(hooks.user_events);
+    c.set_confirm_hook(hooks.confirm);
+    c.set_launcher(hooks.launcher);
+    let created = c.start(Duration::from_secs(5))?;
+    if let Some(verify) = &o.verify_owner
+        && !verify(created.owner_proof.as_deref())
+    {
+        return Err("the brain on this port is not the one Freefall started".into());
+    }
+    events(RunEvent::Session {
+        session: created.session.clone(),
+        brain: created.brain.clone(),
+        provider: created.provider.clone(),
+    });
+    let outcome = session_loop(&mut c, hooks.inbox, &mut events);
+    c.release_input();
+    outcome
+}
+
+/// The body of [`run_session`], over any transport.
+fn session_loop<T: Transport>(
+    c: &mut Client<T>,
+    mut inbox: Box<dyn FnMut() -> Option<SessionInput>>,
+    events: &mut dyn FnMut(RunEvent),
+) -> Result<(), String> {
+    let mut reported = c.results.len();
+    let mut active = false;
+    let mut last_frame = Instant::now();
+    loop {
+        if c.poll_user()? == Decision::Interrupt {
+            events(RunEvent::TakenOver);
+        }
+        if c.stopped() {
+            events(RunEvent::Stopped); // Esc twice ends the session
+            return Ok(());
+        }
+        while let Some(input) = inbox() {
+            match input {
+                SessionInput::Text(text) => {
+                    // The screen as it is now, then the request.
+                    c.capture_once()?;
+                    last_frame = Instant::now();
+                    c.send_text(&text)?;
+                    events(RunEvent::Submitted);
+                    active = true;
+                }
+                SessionInput::StopTask => c.stop_task()?,
+                SessionInput::End => return Ok(()),
+            }
+        }
+        let pumped = c.pump(Duration::from_millis(50));
+        if let Ok(Some(e)) = &pumped
+            && let Some(run_event) = RunEvent::from_brain(e)
+        {
+            events(run_event);
+        }
+        for r in &c.results[reported..] {
+            events(RunEvent::Result {
+                cmd_id: r.cmd_id.clone(),
+                ok: r.ok,
+                error: r.error.clone(),
+            });
+        }
+        reported = c.results.len();
+        if let Some(BrainEvent::TaskUpdated(t)) = pumped?
+            && matches!(t.state.as_str(), "done" | "stopped" | "failed")
+        {
+            active = false;
+        }
+        if active && last_frame.elapsed() >= Duration::from_secs(1) {
+            c.capture_once()?;
+            last_frame = Instant::now();
+        }
+    }
 }
 
 /// Answer the brain until the task ends. `Ok` when it is done or the user
@@ -432,7 +578,7 @@ mod tests {
         send(ev::LABEL_UPDATED, json!({"label": "Thinking"}));
         send(
             ev::COMMANDS,
-            json!({"cmds": [{"cmd_id": "c1", "line": "wait 1"}, {"cmd_id": "c2", "line": "bogus line"}]}),
+            json!({"cmds": [{"cmd_id": "c1", "line": "wait 0"}, {"cmd_id": "c2", "line": "bogus line"}]}),
         );
         send(ev::SAY, json!({"text": "Done."}));
         send(ev::ERROR, json!({"code": "x", "message": "y"}));
@@ -449,7 +595,7 @@ mod tests {
         assert_eq!(got[0], RunEvent::Label("Thinking".into()));
         assert_eq!(
             got[commands],
-            RunEvent::Commands(vec![("c1".into(), "wait 1".into()), ("c2".into(), "bogus line".into())])
+            RunEvent::Commands(vec![("c1".into(), "wait 0".into()), ("c2".into(), "bogus line".into())])
         );
         let results: Vec<_> = got
             .iter()
@@ -472,6 +618,93 @@ mod tests {
             })
         );
         assert!(!got.contains(&RunEvent::Stopped));
+    }
+
+    #[test]
+    fn a_live_session_takes_requests_asks_and_opens() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::{Value, json};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, _h) = fakes::backends(None);
+        let mut cfg = ClientConfig::new("test");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        cfg.confirmations = true;
+        cfg.owner = Some(("n".repeat(32), "p".into()));
+        let mut c = Client::new(cfg, transport, backends);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let (a, o) = (asked.clone(), opened.clone());
+        c.set_confirm_hook(Box::new(move |id, summary| {
+            a.borrow_mut().push(format!("{id}: {summary}"));
+            false
+        }));
+        c.set_launcher(Box::new(move |name| {
+            o.borrow_mut().push(name.to_string());
+            Ok("test-launcher".into())
+        }));
+        let mut n = 0;
+        let mut send = |kind: &str, data: Value| {
+            n += 1;
+            brain.send_text(encode(kind, Some("s_1"), 0.0, n, &data)).unwrap();
+        };
+        send(
+            ev::SESSION_CREATED,
+            json!({"session": "s_1", "brain": "test", "owner_proof": "b"}),
+        );
+        let created = c.start(Duration::from_secs(1)).unwrap();
+        assert_eq!(created.owner_proof.as_deref(), Some("b"));
+        send(
+            ev::CONFIRM_REQUEST,
+            json!({"confirm_id": "k1", "summary": "Send the mail", "countdown_s": 10.0}),
+        );
+        send(
+            ev::COMMANDS,
+            json!({"cmds": [{"cmd_id": "c1", "line": "open \"Notepad\""}]}),
+        );
+        send(
+            ev::TASK_UPDATED,
+            json!({"task_id": 1, "state": "done", "title": "Open Notepad"}),
+        );
+        let mut inputs = vec![
+            SessionInput::End,
+            SessionInput::StopTask,
+            SessionInput::Text("open notepad".into()),
+        ];
+        let mut got = Vec::new();
+        let mut calls = 0;
+        let inbox: Box<dyn FnMut() -> Option<SessionInput>> = Box::new(move || {
+            calls += 1;
+            // One input per loop turn, after the brain's messages had time.
+            if calls % 4 == 0 { inputs.pop() } else { None }
+        });
+        assert_eq!(session_loop(&mut c, inbox, &mut |e| got.push(e)), Ok(()));
+        assert_eq!(*asked.borrow(), ["k1: Send the mail"]);
+        assert_eq!(*opened.borrow(), ["Notepad"]);
+        assert!(got.contains(&RunEvent::Submitted));
+        assert!(got.contains(&RunEvent::Result {
+            cmd_id: "c1".into(),
+            ok: true,
+            error: None
+        }));
+        let sent: Vec<Value> = std::iter::from_fn(|| match brain.recv(Duration::from_millis(10)) {
+            Ok(Some(crate::transport::Incoming::Text(t))) => Some(serde_json::from_str(&t).unwrap()),
+            _ => None,
+        })
+        .collect();
+        let kinds: Vec<&str> = sent.iter().filter_map(|m| m["type"].as_str()).collect();
+        let create = &sent[0]["data"];
+        assert_eq!(create["confirmations"], json!(true));
+        assert_eq!(create["owner_nonce"], json!("n".repeat(32)));
+        assert_eq!(create["owner_proof"], json!("p"));
+        let reply = sent.iter().find(|m| m["type"] == ev::CONFIRM_REPLY).unwrap();
+        assert_eq!(reply["data"]["approved"], json!(false));
+        assert!(kinds.contains(&ev::INPUT_TEXT_APPEND));
+        assert!(kinds.contains(&ev::INPUT_NACK), "StopTask tells the brain: {kinds:?}");
     }
 
     #[test]

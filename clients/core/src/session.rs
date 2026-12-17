@@ -31,6 +31,10 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Ask the brain to confirm risky actions (the app asks the user).
+    pub confirmations: bool,
+    /// (nonce, proof) for the owner token the app started the brain with.
+    pub owner: Option<(String, String)>,
 }
 
 impl ClientConfig {
@@ -42,12 +46,22 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            confirmations: false,
+            owner: None,
         }
     }
 }
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+
+/// Asks the user about a risky action: (confirm_id, summary) -> allowed.
+/// It blocks until the user answers; no answer in time must return false.
+pub type ConfirmHook = Box<dyn FnMut(&str, &str) -> bool>;
+
+/// Opens an app, folder or link by the name in an `open "..."` line and says
+/// how (`via`). It resolves the name itself and never runs a command line.
+pub type Launcher = Box<dyn FnMut(&str) -> Result<String, String>>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -77,6 +91,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    confirm_hook: Option<ConfirmHook>,
+    launcher: Option<Launcher>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -106,6 +122,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirm_hook: None,
+            launcher: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -167,6 +185,9 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            confirmations: self.cfg.confirmations.then_some(true),
+            owner_nonce: self.cfg.owner.as_ref().map(|(n, _)| n.clone()),
+            owner_proof: self.cfg.owner.as_ref().map(|(_, p)| p.clone()),
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
@@ -320,7 +341,13 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                // Stopped: always no. Otherwise the user decides when the app
+                // asks them (the hook), else the fixed policy.
+                let approved = !self.stopped
+                    && match self.confirm_hook.as_mut() {
+                        Some(ask) => ask(&r.confirm_id, &r.summary),
+                        None => self.cfg.confirm == ConfirmPolicy::Approve,
+                    };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -494,6 +521,23 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// Ask the user about confirm.request instead of the fixed policy.
+    pub fn set_confirm_hook(&mut self, ask: ConfirmHook) {
+        self.confirm_hook = Some(ask);
+    }
+
+    /// Let `open "..."` act (Drive, or the bound app in Background).
+    pub fn set_launcher(&mut self, launcher: Launcher) {
+        self.launcher = Some(launcher);
+    }
+
+    /// Stop the running task, not the session ("stop", the overlay's Stop):
+    /// what is queued never runs, nothing stays held, and the brain stops
+    /// the task as for a takeover.
+    pub fn stop_task(&mut self) -> Result<(), String> {
+        self.interrupt(NackScope::UserInput)
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -513,9 +557,9 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; acting needs
+    /// the client's launcher, which resolves the name itself.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -525,7 +569,13 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        if self.cfg.mode == Mode::Drive && !self.cfg.drive_consent {
+            return Err("drive_consent: Drive needs the user's consent".into());
+        }
+        match self.launcher.as_mut() {
+            Some(open) => open(name).map(|via| json!({ "via": via })),
+            None => Err("bad_command: this client cannot open apps or folders yet".into()),
+        }
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -618,6 +668,13 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.interrupt(scope)?;
+        Ok(d)
+    }
+
+    /// Let go of what the agent holds, drop what is queued (each a failed
+    /// result) and tell the brain with computer.input.nack.
+    fn interrupt(&mut self, scope: NackScope) -> Result<(), String> {
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -635,8 +692,7 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
