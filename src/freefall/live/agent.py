@@ -309,6 +309,7 @@ class LiveAgent:
         # cancel no tool calls: the agent does both when the user talks.
         self.duplex = getattr(backend, "full_duplex", False) is True
         self.playing_until = NOT_PLAYING  # session clock: estimated end of the voice sent
+        self._running_tools: set[str] = set()  # call ids inside a tool handler
         self._barged: set[str] = set()  # call ids cancelled by a barge-in
         # Set by a spoken "stop" until the user speaks again: the agent's
         # voice is dropped and its tool calls (duplex ones come late) refused.
@@ -534,9 +535,12 @@ class LiveAgent:
         told to drop it (`interrupted`), as the server does on other models."""
         s = self.s
         for cid, task in list(self._tool_tasks.items()):
-            if not task.done():
+            if not task.done() and cid not in self._answered:
                 self._barged.add(cid)
-                task.cancel()
+                # Cancelling before the first turn skips the cancellation reply.
+                # A queued tool checks the marker before calling its handler.
+                if cid in self._running_tools:
+                    task.cancel()
         if s.clock.now() < self.playing_until + PLAYBACK_SLACK_S:
             self.playing_until = NOT_PLAYING
             self.agent_text = ""
@@ -569,6 +573,9 @@ class LiveAgent:
             "draw": self.tool_draw,
         }.get(ev.name)
         try:
+            if ev.call_id in self._barged:
+                raise asyncio.CancelledError
+            self._running_tools.add(ev.call_id)
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
             if ev.call_id in self._cancelled_calls:
@@ -583,6 +590,8 @@ class LiveAgent:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+        finally:
+            self._running_tools.discard(ev.call_id)
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append(

@@ -512,6 +512,68 @@ def test_duplex_user_speech_without_agent_voice_is_no_interrupt():
     asyncio.run(run())
 
 
+def test_duplex_speech_in_the_same_batch_answers_a_tool_before_it_starts():
+    async def run():
+        agent, _, sock, _, ran = _duplex_agent()
+        await agent.backend.connect("", TOOLS)
+        try:
+            call = {
+                "event_type": "function_call",
+                "call_id": "c1",
+                "name": "act",
+                "arguments": {"lines": ["press tab"]},
+            }
+            _push(sock, {"events": [call, USER_TALKS]})
+            events = agent.backend.events()
+            # Dispatch both events without giving the scheduled tool a turn.
+            tool = await anext(events)
+            await agent._on_event(tool)
+            await agent._on_event(await anext(events))
+            await asyncio.wait_for(asyncio.gather(*agent.tasks, return_exceptions=True), 1)
+
+            expected = {"ok": False, "error": "stopped: the user started talking over you"}
+            assert _results(sock) == {"c1": expected}
+            assert sock.kinds().count("function_result") == 1
+            await agent._on_event(tool)  # a reconnect replays the same answer
+            assert sock.kinds().count("function_result") == 2
+            assert _results(sock) == {"c1": expected}
+            assert not ran and not agent.tasks
+        finally:
+            await agent.close()
+
+    asyncio.run(run())
+
+
+def test_duplex_speech_does_not_cut_off_a_reply_already_being_sent():
+    async def run():
+        agent, _, sock, _, _ = _duplex_agent()
+        await agent.backend.connect("", TOOLS)
+        sending, release = asyncio.Event(), asyncio.Event()
+        send = agent.backend.send_tool_result
+
+        async def slow_send(*args):
+            sending.set()
+            await release.wait()
+            await send(*args)
+
+        agent.backend.send_tool_result = slow_send
+        agent.tool_find = AsyncMock(return_value={"ok": True})
+        try:
+            _push(sock, {"event_type": "function_call", "call_id": "c1", "name": "find"}, USER_TALKS)
+            events = agent.backend.events()
+            await agent._on_event(await anext(events))
+            await asyncio.wait_for(sending.wait(), 1)
+            await agent._on_event(await anext(events))
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*agent.tasks, return_exceptions=True), 1)
+            assert _results(sock) == {"c1": {"ok": True}}
+            assert sock.kinds().count("function_result") == 1
+        finally:
+            await agent.close()
+
+    asyncio.run(run())
+
+
 def test_duplex_talking_over_a_running_tool_call_stops_it():
     async def run():
         agent, s, sock, started, ran = _duplex_agent()
