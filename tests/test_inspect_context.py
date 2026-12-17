@@ -67,7 +67,8 @@ def test_outside_inspect_does_not_report_an_unrelated_edge_control():
 
 
 @pytest.mark.parametrize("change_on_call", [None, 1, 2], ids=["same-frame", "during-inspect", "during-error"])
-def test_unreadable_reply_retries_with_zooms_only_on_the_same_frame(change_on_call):
+@pytest.mark.parametrize("unreadable", [True, False], ids=["unreadable", "transient"])
+def test_retry_keeps_zooms_only_on_the_same_frame(change_on_call, unreadable):
     brain, _ = guide_brain([])
     brain.cfg.frames_per_turn = 2
     first = brain.ring.newest()
@@ -83,10 +84,16 @@ def test_unreadable_reply_retries_with_zooms_only_on_the_same_frame(change_on_ca
         if len(requests) == 1:
             yield "inspect 96 64 80 70\ninspect 4 5 10 8\n"
         elif len(requests) == 2:
-            raise ProviderError("ollama error: tool call parsing failed")
+            if unreadable:
+                raise ProviderError("ollama error: tool call parsing failed")
+            raise ProviderError("HTTP 503 from x", status=503)
         else:
             yield 'say "OK"\n'
 
+    async def no_wait(seconds):
+        pass
+
+    brain._blip_sleep = no_wait
     brain.provider.stream = stream
     result = asyncio.run(brain.run("Explain the fields"))
     assert result.status == "done" and result.turns == 2
@@ -94,7 +101,8 @@ def test_unreadable_reply_retries_with_zooms_only_on_the_same_frame(change_on_ca
     original, _ = requests[1]
     retried, context = requests[2]
     assert len(original) == 4
-    assert "could not be read by the model server" in context
+    if unreadable:
+        assert "could not be read by the model server" in context
     if change_on_call is not None:
         assert retried == brain.ring.latest(2)
         assert "shows inspect" not in context
