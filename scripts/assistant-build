@@ -12,7 +12,12 @@ cp app/.build/release/FreefallApp "$dest/Contents/MacOS/Freefall"
 cp app/Resources/Freefall-Info.plist "$dest/Contents/Info.plist"
 cp app/Resources/AppIcon.icns "$dest/Contents/Resources/"
 plutil -insert FreefallSparkModel -string "${FREEFALL_SPARK_MODEL:-holo4-27b}" "$dest/Contents/Info.plist"
-codesign --force --options runtime --entitlements app/Resources/Freefall.entitlements --sign - "$dest"
+# Sign with FREEFALL_SIGN_ID if set, else your first "Apple Development" certificate
+# in the login keychain, else ad hoc. A stable identity keeps macOS permissions across rebuilds.
+sign_id="${FREEFALL_SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development/ {print $2; exit}')}"
+sign_id="${sign_id:--}"
+if [ "$sign_id" = "-" ]; then echo "Signing ad hoc (no Apple Development certificate found)"; else echo "Signing with certificate $sign_id"; fi
+codesign --force --options runtime --entitlements app/Resources/Freefall.entitlements --sign "$sign_id" "$dest"
 codesign --verify --strict "$dest"
 # Atomically swap complete bundles. Never truncate a running executable.
 .venv/bin/python - "$dest" <<'SWAP'
