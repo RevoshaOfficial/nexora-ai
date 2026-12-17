@@ -47,6 +47,8 @@ HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
+LOCAL_CAPTURE_LOST = "screen capture failed"  # frames_held reason when the local grab fails
+LOCAL_CAPTURE_RETRY_S = (0.5, 5.0)  # first and longest wait before the local grab is tried again
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
@@ -302,6 +304,9 @@ class Session:
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
+        self._local_retry: asyncio.TimerHandle | None = None  # the next try after a lost local grab
+        self._local_retries = 0  # tries since the last local frame
+        self._closed = False
         self.transcription = None
         # Transcribes push to talk in the pause before the keys are released
         # (audio/early.py); one per recording, handed to listen() at the end.
@@ -1169,6 +1174,61 @@ class Session:
             return self._frame_hold
         return None
 
+    def _start_local_capture(self):
+        from ..capture.backends import make_backend
+        from ..capture.capturer import Capturer
+        from ..capture.displays import pick_display
+        from ..capture.gate import ChangeGate
+
+        loop = asyncio.get_running_loop()
+        self.capture = Capturer(
+            make_backend("auto", self.cfg.exclude_bundle_ids),
+            pick_display(self.cfg.display),
+            self.clock,
+            self.ring,
+            fps=self.cfg.fps,
+            max_edge=self.cfg.max_edge,
+            jpeg_quality=self.cfg.jpeg_quality,
+            gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
+            on_frame=lambda f: loop.call_soon_threadsafe(self._local_frame, f),
+            on_capture_lost=lambda: loop.call_soon_threadsafe(self._local_capture_lost),
+        ).start()
+
+    def _local_capture_lost(self):
+        """The local screen grab failed after a frame (a lock screen, a UAC
+        prompt, a lost display): hold frames as for an app that stops sending
+        them, so the last frame is not shown, judged or acted on. The capture
+        thread has ended: a fresh one is tried after a wait that doubles on
+        each failure, so a running task resumes when the screen is back."""
+        self.capture = None
+        self.note_frames_held(LOCAL_CAPTURE_LOST)
+        if self._closed or self._local_retry is not None:
+            return
+        first, longest = LOCAL_CAPTURE_RETRY_S
+        wait = min(longest, first * 2**self._local_retries)
+        self._local_retries += 1
+        self._local_retry = asyncio.get_running_loop().call_later(wait, self._retry_local_capture)
+
+    def _retry_local_capture(self):
+        self._local_retry = None
+        if self._closed or self.capture is not None:
+            return
+        try:
+            self._start_local_capture()
+        except Exception as exc:  # no backend or display yet: keep holding, try again later
+            log(f"local capture retry failed: {exc}")
+            self._local_capture_lost()
+
+    def _local_frame(self, frame):
+        """A local frame, marked as an app frame is. The first one after a
+        lost capture ends that hold."""
+        self._local_retries = 0
+        if self.frames_held is not None and self.frames_held[0] == LOCAL_CAPTURE_LOST:
+            self.note_frames_held(None)
+        if self._frame_generation:
+            frame.meta["hold_generation"] = self._frame_generation if self.frames_held is None else -1
+            self.ring.notify()
+
     def held_message(self):
         if self.frames_held is not None:
             return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
@@ -1673,6 +1733,10 @@ class Session:
             await self.publish_tasks()
 
     async def close(self):
+        self._closed = True
+        if self._local_retry is not None:
+            self._local_retry.cancel()
+            self._local_retry = None
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
@@ -1690,21 +1754,7 @@ class Session:
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
-            from ..capture.backends import make_backend
-            from ..capture.capturer import Capturer
-            from ..capture.displays import pick_display
-            from ..capture.gate import ChangeGate
-
-            self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids),
-                pick_display(self.cfg.display),
-                self.clock,
-                self.ring,
-                fps=self.cfg.fps,
-                max_edge=self.cfg.max_edge,
-                jpeg_quality=self.cfg.jpeg_quality,
-                gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
-            ).start()
+            self._start_local_capture()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
         if op in ("act", "observe", "decide") and self.frames_held is not None:
