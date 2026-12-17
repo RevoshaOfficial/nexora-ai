@@ -205,6 +205,13 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
     assert len({m.folder for m in local_speech.MODELS.values()}) == len(local_speech.MODELS)
 
 
+live_hub_only = pytest.mark.skipif(
+    not os.environ.get("FREEFALL_LIVE_HUB_TESTS"),
+    reason="talks to the real Hub; opt in with FREEFALL_LIVE_HUB_TESTS=1 so the default suite stays offline",
+)
+
+
+@live_hub_only
 def test_every_pinned_revision_still_exists_on_hugging_face():
     """Each pinned revision must resolve, or installs fail for every user
     (istupakov force-pushed and 0.3.0's pins vanished — issue #1720)."""
@@ -214,6 +221,7 @@ def test_every_pinned_revision_still_exists_on_hugging_face():
         assert resp.status_code == 200, f"{spec}: pinned revision of {m.repo} is gone ({resp.status_code}): {url}"
 
 
+@live_hub_only
 def test_every_pinned_file_exists_with_the_pinned_size():
     """The LFS objects behind each pinned filename must still exist and match
     the pinned byte size, so an install dies on the hash, never on a 404."""
