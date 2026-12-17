@@ -109,7 +109,8 @@ _FETCH = r"\b(?:curl|wget)\b"
 # perl`, `| osascript`), or a stdin marker after the options (`-`,
 # `/dev/stdin`, `/dev/fd/0`, also after `--`), whatever follows it: the
 # installers' `curl -sSL x | python3 - --version 1.8.0`, `| perl -
-# App::cpanminus`, `| pwsh -NoProfile -`. An inline program (-c, -e, -m,
+# App::cpanminus`, `| pwsh -NoProfile -`. A long option may carry its value
+# (`| node --input-type=module`). An inline program (-c, -e, -m,
 # -r, -Command, -File) or a script file makes the fetched text data
 # (`curl x | python3 -m json.tool`, `curl x | python3 parse.py`, `curl x |
 # perl -pe 's/a/b/'`). A bare interpreter counts only at the end of the
@@ -121,7 +122,7 @@ _PS = r"(?:pwsh|powershell)(?:\.exe)?\b"
 _STDIN = r"(?:-|/dev/stdin|/dev/fd/0|/proc/self/fd/0)(?=\s|$|[;&|)])"
 _END = r"(?=\s*+(?:[;&|)#\r\n]|[0-9]*+>(?!=)|$))"
 _STDIN_INTERP = (
-    rf"{_INTERP}(?:\s++(?:-(?![a-z0-9]*[cemrp])[a-z0-9]++|--(?!eval|print|command)[\w-]++))*+"
+    rf"{_INTERP}(?:\s++(?:-(?![a-z0-9]*[cemrp])[a-z0-9]++|--(?!eval|print|command)[\w-]++(?:=[^\s;&|()<>]*+)?))*+"
     rf"(?:(?:\s++--)?\s++{_STDIN}|{_END})"
     rf"|{_PS}(?:\s++-(?!(?:c|command|commandwithargs|cwa|e|ec|encodedcommand|f|file)\b)\w++"
     r"(?:\s++(?!-)[^\s;&|()<>]++)?)*+"
