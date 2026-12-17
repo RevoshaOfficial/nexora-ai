@@ -43,6 +43,7 @@ def _config_from_args(args) -> Config:
         "display": getattr(args, "display", None),
         "stt": getattr(args, "stt", None),
         "stt_language": getattr(args, "stt_language", None),
+        "stt_url": getattr(args, "stt_url", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
         "control": getattr(args, "control", None),
@@ -520,7 +521,7 @@ LOCAL_STT_START = (
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
     from .audio import local_speech
-    from .audio.stt import LOCAL_VENDOR, language_name, probe_local
+    from .audio.stt import LOCAL_VENDOR, language_name, probe_local, stt_base_url
 
     vendor, _ = split_spec(cfg.stt)
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
@@ -532,7 +533,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         status = "ready" if issue is None else "not ready"
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
-        where = "sent to " + (cfg.base_url(vendor) or vendor)
+        where = "sent to " + (stt_base_url(cfg, vendor) or vendor)
         key = _key_vendor(cfg.stt)
         missing = key is not None and cfg.api_key(key) is None
         line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")
@@ -543,7 +544,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
                 "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
             )
         return line, fix
-    base = cfg.base_url_unchecked(LOCAL_VENDOR)
+    base = stt_base_url(cfg, LOCAL_VENDOR)
     status = asyncio.run((probe or probe_local)(base))
     line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
     if status.startswith("answers"):
@@ -1319,6 +1320,7 @@ def build_parser() -> argparse.ArgumentParser:
         "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    r.add_argument("--stt-url", help="custom speech-to-text server URL (https, or http on this Mac)")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -1390,6 +1392,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--control", choices=["planner", "decider"], help="planner (default) or decider-driven control")
     serve.add_argument("--text-provider", help="normal LLM that writes text for typing in decider control")
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument("--stt-url", help="custom speech-to-text server URL (https, or http on this Mac)")
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
@@ -1559,13 +1562,12 @@ def serve_notes(cfg: Config) -> list[str]:
         supplied = set(filter(None, (from_app or "").split(",")))
         where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
-    from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
+    from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url, stt_base_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:
         try:
             notes.append(
-                f"speech-to-text {cfg.stt} at {loopback_url(cfg.base_url_unchecked(LOCAL_VENDOR))}: "
-                "audio stays on this Mac"
+                f"speech-to-text {cfg.stt} at {loopback_url(stt_base_url(cfg, LOCAL_VENDOR))}: audio stays on this Mac"
             )
         except LocalURLError as exc:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")

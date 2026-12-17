@@ -374,6 +374,15 @@ struct SettingsView: View {
                 }
                 Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
                     .font(T.callout).foregroundStyle(P.ink2)
+                TextField("Speech server URL", text: Binding(get: { state.sttURL }, set: { state.sttURL = $0 }))
+                    .textFieldStyle(.roundedBorder).font(T.mono)
+                let problem = BrainLaunch.Voice(url: state.sttURL).urlProblem
+                if !problem.isEmpty {
+                    Text(problem).font(T.callout).foregroundStyle(P.cutaway)
+                } else {
+                    Text("Blank: the cloud model, or this Mac when an on-device model is picked. A custom server speaks the OpenAI transcription API, for example https://speech.example/v1 or http://127.0.0.1:8178/v1. An on-device model wins over it.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
             }
             SpeechRecognitionSection(state: state)
             Section(header: FormHeader("Spoken replies")) {

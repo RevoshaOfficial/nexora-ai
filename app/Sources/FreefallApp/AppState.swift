@@ -228,6 +228,13 @@ final class AppState: ObservableObject {
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
     /// Spoken language, ISO 639-1 ("" = detect).
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
+    /// A custom speech-to-text server URL ("" = the cloud model or this Mac).
+    @Published var sttURL: String {
+        didSet {
+            defaults.set(sttURL, forKey: "sttURL")
+            if sttURL != oldValue { brainSettingsChanged() }
+        }
+    }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
     @Published var pointerTolerance: PointerTolerance {
         didSet {
@@ -411,6 +418,7 @@ final class AppState: ObservableObject {
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
+        sttURL = d.string(forKey: "sttURL") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
@@ -448,8 +456,18 @@ final class AppState: ObservableObject {
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
-    var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    /// The same precedence as `serveArguments`: an on-device model, else a
+    /// custom speech server (local only on loopback), else the local toggle.
+    var voiceKeptLocal: Bool {
+        if !speechModel.isEmpty { return true }
+        if let server = BrainLaunch.Voice(url: sttURL).serverURL {
+            return Disclosure.isLoopback(host: URL(string: server)?.host ?? "")
+        }
+        return voiceLocal
+    }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel, url: sttURL).serveArguments
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -476,7 +494,9 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: voiceStaysLocal,
+                              // An on-device model ignores the custom URL.
+                              sttBaseURL: speechModel.isEmpty ? sttURL : nil)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.

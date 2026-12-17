@@ -88,6 +88,13 @@ import Testing
             == ["OpenCode"])
         #expect(Disclosure.recipients(provider: "OpenCode Go", model: "kimi-k3", liveProvider: nil, openAIKey: false)
             == ["OpenCode"])
+        // A custom speech server is named unless it is on this Mac.
+        #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: nil, openAIKey: false,
+                                      sttBaseURL: "https://speech.example/v1")
+            == ["OpenAI", "the speech server at speech.example"])
+        #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: nil, openAIKey: false,
+                                      sttBaseURL: "http://127.0.0.1:8178/v1") == ["OpenAI"])
+        #expect(Disclosure.speechServer(baseURL: "") == nil && Disclosure.speechServer(baseURL: nil) == nil)
         // Local and Demo models keep frames on the Mac.
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false).isEmpty)
         #expect(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: true) == ["OpenAI"])

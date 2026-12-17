@@ -383,19 +383,29 @@ def voice_stays_local(config: Config) -> bool:
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 
+def stt_base_url(config: Config, vendor: str) -> str:
+    """Where speech-to-text sends audio: the custom `stt_url` when set, else
+    the vendor's own base URL. The local vendor skips the loopback check here
+    because LocalWhisper applies it itself."""
+    custom = (getattr(config, "stt_url", "") or "").strip().rstrip("/")
+    if custom:
+        return custom
+    return config.base_url_unchecked(vendor) if vendor == LOCAL_VENDOR else config.base_url(vendor)
+
+
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
     language = getattr(config, "stt_language", "")
     if vendor == "fake":
         return FakeSTT(model)
     if vendor == LOCAL_VENDOR:
-        return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+        return LocalWhisper(model, stt_base_url(config, LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
-        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
+        return OpenAITranscription(model, config.api_key(vendor), stt_base_url(config, vendor), vendor, language)
     if vendor == "deepseek":
-        return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
+        return DeepSeekTranscription(config.api_key("deepseek"), stt_base_url(config, "deepseek"))
     if is_local(spec):
         return LocalTranscription(spec, normalize_language(language))
     if vendor == "gemini":
-        return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
+        return GeminiTranscription(model, config.api_key("gemini"), stt_base_url(config, "gemini"), language)
     raise ValueError(f"unknown STT {spec!r}")

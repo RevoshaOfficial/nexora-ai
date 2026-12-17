@@ -100,6 +100,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "provider",
         "text_provider",
         "stt",
+        "stt_url",
         "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
@@ -248,6 +249,10 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # Custom speech-to-text server URL (Settings > Voice, --stt-url): overrides
+    # the configured STT vendor's base URL for transcription only. Empty: the
+    # vendor's own base URL. Checked like any base URL (https, or http on loopback).
+    stt_url: str = ""
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner
@@ -514,6 +519,9 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    if cfg.stt_url:
+        cfg.stt_url = cfg.stt_url.strip().rstrip("/")
+        check_base_url("stt", cfg.stt_url)
     control = str(cfg.control or "planner").strip().lower()
     if control not in ("planner", "decider"):
         raise ConfigError(

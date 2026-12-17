@@ -35,7 +35,7 @@ from freefall.audio.stt import (
 )
 from freefall.brain.prompt import system_prompt
 from freefall.cli import build_parser, main, serve_notes, voice_check
-from freefall.config import Config
+from freefall.config import Config, load_config
 from freefall.decide.local import LocalDecider, risk_level
 from freefall.decide import base as dq
 
@@ -224,6 +224,36 @@ def test_local_stt_url_must_be_loopback():
     with pytest.raises(LocalURLError):
         make_stt(cfg.stt, cfg)  # refused before any audio exists
     assert any("refused" in n for n in serve_notes(cfg))
+
+
+def test_stt_url_reroutes_transcription_only():
+    cfg = Config(stt="openai-compatible:whisper-1", stt_url="https://speech.example/v1/")
+    stt = make_stt(cfg.stt, cfg)
+    assert isinstance(stt, OpenAITranscription)
+    assert (stt.vendor, stt.base_url) == ("openai-compatible", "https://speech.example/v1")
+    # It changes speech-to-text only, never the planner's provider.
+    assert cfg.provider == "openrouter:google/gemini-3.1-flash-lite"
+    cfg = Config(stt="openai:gpt-4o-mini-transcribe", stt_url="http://127.0.0.1:9000/v1")
+    stt = make_stt(cfg.stt, cfg)
+    assert (stt.vendor, stt.base_url) == ("openai", "http://127.0.0.1:9000/v1")
+    # A URL never relaxes the loopback rule of voice that stays on this Mac.
+    with pytest.raises(LocalURLError):
+        make_stt("whisper-local", Config(stt="whisper-local", stt_url="http://10.1.2.3:8178/v1"))
+
+
+def test_stt_url_is_checked_and_shown(tmp_path, monkeypatch):
+    monkeypatch.delenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", raising=False)
+    path = tmp_path / "c.toml"
+    path.write_text('stt_url = "https://speech.example/v1/"\n', encoding="utf-8")
+    assert load_config(path).stt_url == "https://speech.example/v1"
+    path.write_text('stt_url = "http://speech.example/v1"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="stt"):
+        load_config(path)
+    line, fix = voice_check(Config(stt="openai-compatible:whisper-1", stt_url="https://speech.example/v1"))
+    assert "sent to https://speech.example/v1" in line and fix is None
+    args = build_parser().parse_args(["run", "--text", "x", "--stt-url", "https://speech.example/v1"])
+    assert args.stt_url == "https://speech.example/v1"
+    assert build_parser().parse_args(["serve", "--stt-url", "https://speech.example/v1"]).stt_url
 
 
 def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):

@@ -221,10 +221,30 @@ public enum BrainLaunch {
         /// A speech model the brain runs on this Mac (LocalSpeechModel id),
         /// "" = none. When set it is the speech-to-text, whatever `local` says.
         public var model: String
-        public init(local: Bool = false, language: String = "", model: String = "") {
+        /// A custom speech-to-text server (Settings > Voice), "" = none.
+        /// Sent as `--stt openai-compatible:whisper-1 --stt-url URL`, so it
+        /// needs no key; an on-device model still wins over it.
+        public var url: String
+        public init(local: Bool = false, language: String = "", model: String = "", url: String = "") {
             self.local = local
             self.language = language
             self.model = model
+            self.url = url
+        }
+
+        /// The custom URL, or nil when it is blank or one the brain would
+        /// refuse (not http(s), no host, cleartext to another machine).
+        public var serverURL: String? {
+            let s = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty, URL(string: s)?.host != nil, KeyCheck.brainAllows(baseURL: s) else { return nil }
+            return s
+        }
+
+        /// A plain sentence when a URL is typed but cannot be used, else "".
+        public var urlProblem: String {
+            let s = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty, serverURL == nil else { return "" }
+            return "Use an https:// address, or http://127.0.0.1:PORT/v1 for a server on this Mac."
         }
 
         public static let localSTT = "whisper-local"
@@ -243,6 +263,10 @@ public enum BrainLaunch {
             var out: [String] = []
             if let m = LocalSpeechModel.named(model) {
                 out += ["--stt", m.id]  // a speech model the brain runs itself
+            } else if let server = serverURL {
+                // A custom server speaks the OpenAI transcription API; the
+                // keyless vendor keeps a stray API key out of it.
+                out += ["--stt", "openai-compatible:whisper-1", "--stt-url", server]
             } else if local {
                 out += ["--stt", Self.localSTT]
             }

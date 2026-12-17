@@ -61,16 +61,26 @@ public enum Disclosure {
     /// goes to the Live model's company and it is not named. OpenAI stays
     /// named with its key saved: the safety check still uses it.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
+                                  localBaseURL: String? = nil, voiceLocal: Bool = false,
+                                  sttBaseURL: String? = nil) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        add(speechServer(baseURL: sttBaseURL))
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
         if openAIKey { add("OpenAI") }
         return out
+    }
+
+    /// The custom speech-to-text server when it is not on this Mac ("the
+    /// speech server at speech.example"), nil for blank or loopback.
+    public static func speechServer(baseURL: String?) -> String? {
+        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the speech server at \(raw)" }
+        return isLoopback(host: host) ? nil : "the speech server at \(host)"
     }
 
     /// True for localhost and loopback addresses (127.0.0.0/8, ::1), the same

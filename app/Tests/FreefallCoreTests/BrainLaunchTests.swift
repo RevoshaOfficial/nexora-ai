@@ -144,6 +144,17 @@ import Testing
         // A stored value that is not a known code never reaches the command line.
         #expect(BrainLaunch.Voice(language: "--provider").serveArguments == [])
         #expect(BrainLaunch.Voice(language: "xx").serveArguments == [])
+        // A custom speech server, keyless, wins over the local Whisper server.
+        #expect(BrainLaunch.Voice(url: " https://speech.example/v1/ ").serveArguments
+            == ["--stt", "openai-compatible:whisper-1", "--stt-url", "https://speech.example/v1/"])
+        #expect(BrainLaunch.Voice(local: true, url: "http://127.0.0.1:9000/v1").serveArguments
+            == ["--stt", "openai-compatible:whisper-1", "--stt-url", "http://127.0.0.1:9000/v1"])
+        #expect(BrainLaunch.Voice(model: LocalSpeechModel.all[0].id, url: "https://speech.example/v1").serveArguments
+            == ["--stt", LocalSpeechModel.all[0].id])
+        // Cleartext to another machine is refused before the command line.
+        #expect(BrainLaunch.Voice(url: "http://speech.example/v1").serveArguments == [])
+        #expect(!BrainLaunch.Voice(url: "http://speech.example/v1").urlProblem.isEmpty)
+        #expect(BrainLaunch.Voice(url: "https://speech.example/v1").urlProblem.isEmpty)
         #expect(BrainLaunch.Voice.localURL.hasPrefix("http://127.0.0.1:"))
         let codes = BrainLaunch.Voice.languages.map(\.code)
         for c in ["es", "fr", "de", "pt", "ar", "hi", "zh", "ja", "ko", "ru"] { #expect(codes.contains(c)) }

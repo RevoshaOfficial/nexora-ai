@@ -151,6 +151,7 @@ Talk instead of typing:
 freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microphone
 freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voice stays on this Mac (below)
+freefall run --voice --stt openai-compatible:whisper-1 --stt-url https://speech.example/v1   # your own STT server
 freefall replay runs/                                                  # timing table of the last run
 ```
 
