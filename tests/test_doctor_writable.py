@@ -65,5 +65,33 @@ def test_a_writable_folder_is_reported_and_left_as_it_was(tmp_path):
 
 
 def test_a_missing_folder_is_still_reported_as_missing(tmp_path):
-    text = joined(datadir.report(tmp_path / "not-there"))
-    assert "(missing, missing;" in text, text
+    header = datadir.report(tmp_path / "not-there")[0]
+    assert "(missing" in header and "writable" not in header, header
+
+
+def test_the_probe_name_is_as_long_as_mkstemps(tmp_path, monkeypatch):
+    """A longer name would make a long folder path, near MAX_PATH, read as
+    not writable where it did before."""
+    names = []
+    real_open = os.open
+
+    def recording_open(path, flags, mode=0o777, *, dir_fd=None):
+        if os.path.dirname(os.fspath(path)) == str(tmp_path):
+            names.append(os.path.basename(os.fspath(path)))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    assert "writable;" in joined(datadir.report(tmp_path))
+    fd, made = tempfile.mkstemp(dir=tmp_path, prefix=".doctor-", suffix=".tmp")
+    os.close(fd)
+    os.unlink(made)
+    assert len(names) == 2 and len(names[0]) == len(names[1]) == 20, names
+
+
+def test_a_taken_name_is_tried_again(tmp_path, monkeypatch):
+    taken = iter([b"\x00" * 4, b"\x00" * 4, b"\x01" * 4])
+    monkeypatch.setattr(os, "urandom", lambda n: next(taken))
+    (tmp_path / ".doctor-00000000.tmp").write_bytes(b"")
+    text = joined(datadir.report(tmp_path))
+    assert "writable;" in text and "not writable" not in text, text
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".doctor-00000000.tmp"]

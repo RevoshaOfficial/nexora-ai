@@ -81,17 +81,25 @@ def _writable(folder: Path) -> str:
     """Say whether a file can actually be created, not whether the mode bits
     look right: a read-only disk or a full one looks writable otherwise.
 
-    One create with a random name, not tempfile.mkstemp: on Windows, mkstemp
-    retries a refused create while the folder exists, up to os.TMP_MAX
-    (2**31 - 1) times before Python 3.13.13 and 3.14.4, so a folder that
-    refuses new files kept doctor from ever reporting."""
+    Our own create, not tempfile.mkstemp: on Windows, mkstemp retries a
+    refused create while the folder exists, up to os.TMP_MAX (2**31 - 1)
+    times before Python 3.13.13 and 3.14.4, so a folder that refuses new
+    files kept doctor from ever reporting. Only a name already taken is
+    tried again; the name is as long as mkstemp's, so a long folder path
+    reads the same."""
     if not folder.is_dir():
         return "missing"
-    name = folder / f".doctor-{os.urandom(8).hex()}.tmp"
-    try:
-        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except OSError as exc:
-        return f"not writable ({exc.strerror or type(exc).__name__})"
+    for _ in range(10):
+        name = folder / f".doctor-{os.urandom(4).hex()}.tmp"
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            return f"not writable ({exc.strerror or type(exc).__name__})"
+        break
+    else:
+        return "not writable (no free file name)"
     os.close(fd)
     try:
         name.unlink()
