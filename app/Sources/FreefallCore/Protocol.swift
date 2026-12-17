@@ -587,6 +587,7 @@ public struct SafetyEvent: Codable, Equatable, Sendable {
 
 public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var voice_answers: Bool?
+    public var lock_screen: Bool?
     public var window_action: String?
     public var confirm_id: String
     public var cmd_id: String?

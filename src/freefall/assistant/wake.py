@@ -32,7 +32,6 @@ REPLIES = {
     **dict.fromkeys(("yes", "yeah", "yep", "sure", "go ahead"), "yes"),
     **dict.fromkeys(("no", "nah", "nope", "cancel"), "no"),
 }
-REPLY_START = re.compile(r"^(?:" + "|".join(map(re.escape, REPLIES)) + r")\b")
 
 
 def reply_words(text):
@@ -42,13 +41,24 @@ def reply_words(text):
 def interpret(router, text, first, *, replying=False):
     """A wake hit alone never authorizes a planner task."""
     clean = router.strip(text)
+    vocab = getattr(router, "vocab", None)
+    spoken = reply_words(clean)
+    if replying and spoken in (vocab.answers if vocab else REPLIES):
+        return "ignore" if first and clean == text else "command"
     key = clean.casefold().strip(" .!?,")
     if re.fullmatch(r"(?:turn off|disable|stop) hands[ -]?free(?: mode)?", key):
         return "disable"
     if key in ("that's enough", "that’s enough", "that is enough", "go to sleep", "stop listening"):
         return "sleep"
-    if replying and reply_words(clean) in REPLIES:
-        return "ignore" if first and clean == text else "command"
+    if vocab and key in vocab.exact:
+        if vocab.exact[key] == "stop":
+            return "stop"
+        if vocab.exact[key] == "go to sleep":
+            return "sleep"
+    if vocab and not first and (key in vocab.exact or vocab.prefix.match(clean) or vocab.claude.fullmatch(clean)
+                                or (vocab.lead.match(clean) and COMMAND.match(vocab.translate(clean, router)))
+                                or re.match(r"^(?:volume|rewind|fast forward|download|escape|centre|center|actually)\b", key)):
+        return "command"
     if is_stop(clean):
         return "stop"
     if not key and clean != text:
@@ -155,9 +165,16 @@ class ReplyListener:
             if not self.active(key) or self.s.voice_prompt() != key:
                 return
             words = reply_words(text)
-            if answer := REPLIES.get(words):
+            router = current(self.s.cfg, self.s.platform)
+            if not router:
+                return
+            words = reply_words(router.strip(words))
+            if answer := router.vocab.answers.get(words):
                 await self.s.answer_prompt(key, answer, automatic=True)
-            elif is_stop(words):
+            elif (self.s.choices.pending and self.s.choices.pending[:2] == (key, "MP3")
+                  and (fmt := re.fullmatch(r"(?:actually[, ]+)?as (?:a )?(video|mp4|audio|mp3|song)", words))):
+                await self.s.start("as " + fmt[1], user=True)
+            elif is_stop(words) or router.vocab.exact.get(words) == "stop":
                 await self.s.stop()
             elif words:
                 await self.s.assistant_notice("Please say just yes or no")

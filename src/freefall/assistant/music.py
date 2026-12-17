@@ -108,3 +108,51 @@ def neighbour(router, current, previous):
         return Path(files[(files.index(str(current)) + offset) % len(files)])
     except OSError:
         return None
+
+
+def library(router):
+    if not router.match_music_files:
+        return []
+    try:
+        root = Path(router.folders["music"]).expanduser()
+        titles, _ = index(root, root.stat().st_mtime_ns)
+        return sorted({name for paths in titles.values() for name in paths}, key=str.casefold)
+    except OSError:
+        return []
+
+
+def transport(text):
+    if text == "restart track":
+        return ["seek", 0, "absolute"]
+    if m := re.fullmatch(r"(rewind|skip|fast forward|go back|go forward)(?: by)? (\d{1,3}) (?:seconds?|secs?)", text):
+        if 1 <= int(m[2]) <= 600:
+            return ["seek", (-1 if m[1] in ("go back", "rewind") else 1) * int(m[2]), "relative"]
+
+
+async def player_events(session, channel, playlist):
+    """Private inherited socket, no listening port or IPC file on disk."""
+    import asyncio
+    import json
+    import random
+
+    reader, writer = await asyncio.open_connection(sock=channel)
+    try:
+        if playlist:
+            random.shuffle(playlist)
+            for path in playlist:
+                if session.music_channel is not channel:
+                    return
+                if Path(path).is_file() and not Path(path).is_symlink():
+                    writer.write((json.dumps({"command": ["loadfile", path, "append"]}) + "\n").encode())
+                    await writer.drain()
+            writer.write(b'{"command":["observe_property",1,"path"]}\n')
+            await writer.drain()
+        while line := await reader.readline():
+            event = json.loads(line)
+            if (session.music_channel is channel and event.get("event") == "property-change"
+                    and event.get("name") == "path" and event.get("data") in playlist):
+                session.music_file = Path(event["data"])
+    except (OSError, ValueError):
+        pass
+    finally:
+        writer.close()

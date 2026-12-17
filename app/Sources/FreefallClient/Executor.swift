@@ -685,7 +685,7 @@ public final class Executor {
         min(1, max(0, value + (up ? 0.0625 : -0.0625)))
     }
 
-    func changeVolume(up: Bool, active: () -> Bool) -> ExecOutcome {
+    func changeVolume(up: Bool, level: Float32? = nil, small: Bool = false, active: () -> Bool) -> ExecOutcome {
         let failed = ExecOutcome(ok: false, error: "volume_unavailable", via: "none")
         var device = AudioDeviceID(kAudioObjectUnknown)
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
@@ -698,7 +698,7 @@ public final class Executor {
         var value: Float32 = 0
         bytes = UInt32(MemoryLayout<Float32>.size)
         guard AudioObjectGetPropertyData(device, &address, 0, nil, &bytes, &value) == noErr, value.isFinite else { return failed }
-        value = Self.volumeStep(value, up: up)
+        value = level ?? (small ? min(1, max(0, value + (up ? 0.025 : -0.025))) : Self.volumeStep(value, up: up))
         guard active(), AudioObjectSetPropertyData(device, &address, 0, nil, bytes, &value) == noErr else { return failed }
         return ExecOutcome(ok: true, via: "core-audio", postedAt: clock.now())
     }
@@ -735,7 +735,7 @@ public final class Executor {
             guard browser || editor, ["cmd+c", "cmd+a", "cmd+z", "cmd+shift+z", "cmd+f", "cmd+v"].contains(chord)
             else { return failure }
         } else {
-            guard browser, (findNavigation && ["cmd+g", "cmd+shift+g", "escape"].contains(chord)) || ["home", "end", "pageup", "pagedown", "cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab", "cmd+[", "cmd+]",
+            guard browser, (findNavigation && ["cmd+g", "cmd+shift+g", "escape"].contains(chord)) || ["cmd+c", "home", "end", "pageup", "pagedown", "cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab", "cmd+[", "cmd+]",
                             "cmd+r", "cmd+f", "cmd+l", "cmd+=", "cmd+-", "cmd+0"].contains(chord)
             else { return failure }
         }

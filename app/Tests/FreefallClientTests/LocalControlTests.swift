@@ -5,6 +5,16 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct LocalControlTests {
+  @Test func desktopChordsAreScoped() {
+    #expect(Executor.desktopChord("close_tab", "org.mozilla.firefox") == "cmd+w")
+    #expect(Executor.desktopChord("close_tab", "com.apple.Terminal") == nil)
+    #expect(Executor.desktopChord("rename", "com.apple.finder") == "return")
+    #expect(Executor.desktopChord("rename", "org.mozilla.firefox") == nil)
+    #expect(Executor.desktopChord("new_chat", "com.openai.codex") == "cmd+n")
+    #expect(Executor.desktopChord("new_chat", "com.apple.Notes") == nil)
+    #expect(Executor.desktopChord("shell", "com.apple.Terminal") == nil)
+  }
+
   @Test func cancelledPollDoesNothing() {
     let run = ControlRun(
       queue: .main, active: { false }, finish: { _ in Issue.record("stale result") })

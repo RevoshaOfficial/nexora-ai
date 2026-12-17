@@ -60,6 +60,8 @@ extension Executor {
       return
     }
     switch info["kind"] {
+    case "press":
+      finish(desktopShortcut(op, dest, query, command, active))
     case "browser_find":
       guard case .press(["cmd", "f"]) = command else {
         finish(fail)
@@ -72,12 +74,21 @@ extension Executor {
       guard case .open(let name) = command, name == dest, op == "activate",
         let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query),
         Bundle(url: url)?.bundleIdentifier == query,
-        case .app(let path)? = resolveOpen(name), path == url.path
+        case .app(let path)? = resolveOpen(name), Bundle(path: path)?.bundleIdentifier == query,
+        path == url.path || URL(fileURLWithPath: path).lastPathComponent == url.lastPathComponent
       else {
         finish(fail)
         return
       }
-      let outcome = open(name)
+      // With two installations, only activate the LaunchServices-selected app.
+      let outcome: ExecOutcome
+      if path == url.path {
+        outcome = open(name)
+      } else if let error = performOpen(.app(path: url.path), mode == .drive) {
+        outcome = ControlRun.failure(error)
+      } else {
+        outcome = ExecOutcome(ok: true, via: "launch-services", postedAt: clock.now())
+      }
       guard outcome.ok else {
         finish(outcome)
         return
@@ -100,6 +111,7 @@ extension Executor {
         "restore": ["cmd", "grave"], "switch": ["cmd", "grave"],
         "maximise": ["fn", "control", "up"], "left": ["fn", "control", "left"],
         "right": ["fn", "control", "right"],
+        "centre": ["fn", "control", "down"], "monitor": ["fn", "control", "down"],
       ]
       guard case .press(let keys) = command, chords[op] == keys, let app = controlApp("app:" + dest)
       else {
@@ -287,7 +299,7 @@ extension Executor {
         return
       }
       verify = { (w.attr(attr) as? Bool) == flag }
-    case "left", "right", "maximise":
+    case "left", "right", "maximise", "centre", "monitor":
       guard let f = w.frame,
         var area = areas.first(where: { $0.contains(CGPoint(x: f.midX, y: f.midY)) }),
         w.isSettable(kAXSizeAttribute), w.isSettable(kAXPositionAttribute)
@@ -295,7 +307,17 @@ extension Executor {
         run.finish(fail)
         return
       }
-      if op != "maximise" {
+      if op == "centre" || op == "monitor" {
+        if op == "monitor" {
+          guard areas.count > 1, let index = areas.firstIndex(of: area) else {
+            run.finish(ControlRun.failure("No other display"))
+            return
+          }
+          area = areas[(index + 1) % areas.count]
+        }
+        let width = min(f.width, area.width), height = min(f.height, area.height)
+        area = CGRect(x: area.midX - width / 2, y: area.midY - height / 2, width: width, height: height)
+      } else if op != "maximise" {
         area.size.width = floor(area.width / 2)
         if op == "right" { area.origin.x += area.width }
       }

@@ -383,6 +383,12 @@ struct SettingsView: View {
             }
             if state.usesSpark {
                 Section(header: FormHeader("Hands-free")) {
+                    Button("Open command vocabulary…") {
+                        NSWorkspace.shared.open(AssistantPreferences.file.deletingLastPathComponent()
+                            .appendingPathComponent("vocabulary", isDirectory: true))
+                    }
+                    Text("Edit the JSON phrases in this folder. Changes apply to your next command.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                     Toggle("Listen for confirmation replies", isOn: Binding(
                         get: { state.assistantPrefs.automaticReplies ?? true },
                         set: { state.assistantPrefs.automaticReplies = $0 }))

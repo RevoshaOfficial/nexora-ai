@@ -291,3 +291,62 @@ def match(router, request, browser, front):
         "right": ("fn", "control", "right"),
     }
     return Intent("named_window", text=bundle, operation=op, keys=chord.get(op, ("cmd", "grave")))
+
+# These chords are independently allowlisted by the signed app and bound to
+# the foreground bundle. JSON can name these actions but cannot supply keys.
+EXTRA = {
+    "close tab": "cmd+w", "hard refresh": "cmd+shift+r", "browser downloads": "cmd+shift+j",
+    "history": "cmd+y", "bookmark": "cmd+d", "private window": "cmd+shift+p",
+    "new window": "cmd+n", "new chat": "cmd+n", "save": "cmd+s", "save as": "cmd+shift+s",
+    "cut": "cmd+x", "rename": "return", "duplicate": "cmd+d", "quick look": "space",
+    "get info": "cmd+i", "parent folder": "cmd+up", "new folder": "cmd+shift+n",
+    "escape": "escape", "enter": "return", "screenshot": "cmd+shift+3", "lock screen": "control+cmd+q",
+    "hide others": "cmd+option+h", "show desktop": "f11", "next desktop": "control+right",
+    "previous desktop": "control+left", "print": "cmd+p", "preferences": "cmd+comma",
+    "bold": "cmd+b", "italic": "cmd+i", "underline": "cmd+u", "paste plain": "cmd+shift+v",
+    "slightly louder": "volumeup", "slightly quieter": "volumedown",
+}
+FINDER = {"rename", "duplicate", "quick look", "get info", "parent folder", "new folder"}
+
+
+def extra(request, browser, front):
+    label = request.casefold().rstrip(" .!?")
+    if label.startswith("quit "):
+        target = label[5:]
+        if target not in ("this", "this app", "current app", "this application"):
+            matches = catalog().get(target, set())
+            if len(matches) != 1 or front not in matches:
+                return ask("Bring the app you want to quit to the front.")
+        if front:
+            return Intent("press", text=front, operation="quit", keys=("cmd", "q"))
+    if label == "open downloads folder":
+        return Intent("open", text="Downloads")
+    if label == "copy link":
+        if not browser:
+            return ask("Bring the browser page to the front.")
+        return Intent("sequence", steps=tuple(Intent("browser", text=browser, keys=("cmd", k)) for k in ("l", "c")))
+    if label == "browser downloads" and not browser:
+        return Intent("open", text="Downloads")
+    if label in ("centre window", "other monitor") and front:
+        return Intent("named_window", text=front, operation="centre" if label.startswith("centre") else "monitor",
+                      keys=("fn", "control", "down"))
+    if m := re.fullmatch(r"(?:set |turn )?(?:the )?volume (?:to |at )?(100|[0-9]{1,2})(?: ?%| percent)?", label):
+        return Intent("press", operation="volume", text=front or "", keys=("volumeup",), query=m[1])
+    if re.match(r"^(?:set |turn )?(?:the )?volume (?:to |at )?\d", label):
+        return ask("Choose a volume between 0 and 100.")
+    if label not in EXTRA:
+        return
+    if not front:
+        return ask("Bring the intended application to the front.")
+    if label in FINDER and front != "com.apple.finder":
+        return ask("Bring Finder to the front first.")
+    if label in ("close tab", "hard refresh", "history", "private window", "browser downloads", "bookmark") and not browser:
+        return ask("Bring the browser to the front.")
+    if label == "new chat" and front not in ("com.openai.chat", "com.openai.codex"):
+        return ask("Bring ChatGPT to the front.")
+    chord = EXTRA[label]
+    if browser == "org.mozilla.firefox":
+        chord = {"history": "cmd+shift+h", "browser downloads": "cmd+j"}.get(label, chord)
+    elif browser and label == "private window":
+        chord = "cmd+shift+n"
+    return Intent("press", text=front, operation=label.replace(" ", "_"), keys=tuple(chord.split("+")))

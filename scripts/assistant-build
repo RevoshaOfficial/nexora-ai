@@ -27,6 +27,7 @@ from freefall import assistant
 from freefall.server.session import Session
 import os
 assert assistant.SOURCE == Path(os.environ["PYTHONPATH"]).resolve()
+assistant.lexicon.install(Path(os.environ.get("YOCHAT_INSTALL_ROOT", ".")) / "local")
 VERIFY
 plutil -insert YoChatRevision -string "$(git rev-parse --short HEAD)" "$dest/Contents/Info.plist"
 cp assets/stripe-icon.png "$dest/Contents/Resources/"

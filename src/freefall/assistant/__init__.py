@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import uuid
 from urllib.parse import quote_plus
-from . import context as desktop, music, controls
+from . import context as desktop, music, controls, lexicon
 from contextvars import ContextVar
 from collections import OrderedDict
 import json
@@ -64,10 +64,13 @@ class Router:
     websites: dict
     songs: dict = field(default_factory=dict)
     match_music_files: bool = False
+    vocab: lexicon.Lexicon = field(default_factory=lambda: lexicon.Lexicon(ROOT), repr=False)
     # Only successful mappings to registered apps or scoped browser keys. No audio, raw text, coordinates or planner results.
     cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
 
     def target(self, intent):
+        if intent.kind == "press" and intent.operation:
+            return intent.operation.replace("_", " ")
         if intent.kind == "browser_find":
             return "Find on page"
         if intent.kind in ("named_window", "player"):
@@ -121,7 +124,9 @@ class Router:
     def expand(self, text):
         if not text.isprintable() or not text.strip() or re.match(r"type\s", text, re.I):
             return text
-        request = self.phrases.get(norm(text), text)
+        request = self.vocab.translate(text, self)
+        if not request.strip():
+            return text
         if re.fullmatch(r"(?:please )?(?:toggle )?mute(?: (?:the )?(?:sound|volume|audio))?[.!?]*", request, re.I):
             return "press mute"
         # Whisper sometimes spells out the dash or joins the verb to the site.
@@ -307,6 +312,8 @@ class Router:
             if not m[1].strip():
                 return None
             key = norm(m[1])
+            if key in ("downloads folder", "documents", "movies", "pictures", "desktop"):
+                return instant.Intent("open", text=key.split()[0].capitalize())
             dest = self.names.get(key) or self.websites.get(key) or self.folders.get(key)
             if dest:
                 return instant.Intent("open", text=dest)
@@ -345,7 +352,7 @@ class Router:
         # Never split dictation, unknown clauses or a registered title containing "and".
         if not re.match(r"(?:open|launch|play|bring up|pull up|switch to)\b", request, re.I):
             return None
-        parts = re.split(r",?\s+and(?:\s+then)?\s+", request, flags=re.I)
+        parts = self.vocab.join.split(request)
         if 2 <= len(parts) <= 4 and all(p.strip() for p in parts):
             steps = tuple(self.shortcut(self.expand(part.strip())) for part in parts)
             if all(steps):
@@ -358,21 +365,31 @@ class Router:
         bundle = desktop.browser(context.get("app")) if contextual else None
         action = None
         if controls_enabled and contextual and request.isprintable():
-            await controls.warm_catalog()
-            original = text if norm(text) not in self.phrases and re.search(r"\bswitch to ",text,re.I) else request
-            action = controls.match(self, original, bundle, editing[0] if editing else bundle)
+            if re.match(r"^(?:open|launch|quit|switch|close|restore|hide|unhide|move|tile|snap|mini|maxi|fill|full|left|right|bring|focus)", request, re.I):
+                await controls.warm_catalog()
+            natural = self.vocab.translate(text, self)
+            original = natural if norm(text) not in self.phrases and natural.lower().startswith("switch to ") else request
+            front = editing[0] if editing else bundle
+            action = controls.extra(original, bundle, front) or controls.match(self, original, bundle, front)
         if contextual and not action and request.isprintable():
             if editing:
                 action = desktop.scoped_action(request, *editing)
             action = action or desktop.match(request, bundle, recent)
             if not action and bundle and not re.match(r"^(?:type|write|say|search|google|look up|play)\b", request, re.I):
-                parts = re.split(r",?\s+and(?: then)?\s+", request, flags=re.I)
+                parts = self.vocab.join.split(request)
                 if 2 <= len(parts) <= 4:
-                    steps = tuple(desktop.match(part, bundle) for part in parts)
+                    steps = tuple(desktop.match(self.expand(part), bundle) for part in parts)
                     if all(step and step.kind == "browser" and step.text == bundle for step in steps):
                         action = instant.Intent("sequence", steps=steps)
         if not action and request.isprintable():
             action = self.voice_action(request)
+        if not action and contextual and not lexicon.OPAQUE.match(request):
+            # Only local, fully resolved steps may run in a chain. No partial execution.
+            parts = self.vocab.join.split(request)
+            if 2 <= len(parts) <= 4 and all(part.strip() for part in parts):
+                steps = tuple(self.shortcut(self.expand(part.strip())) for part in parts)
+                if all(steps):
+                    action = instant.Intent("sequence", steps=steps)
         if contextual and not action:
             action = self.bare_song(request)
             if (not action and self.match_music_files and request.casefold().rstrip(".!") != "play pause"
@@ -554,6 +571,7 @@ def load(root):
         {norm(k): v for k, v in sites.items()},
         tracks,
         scan,
+        lexicon.Lexicon(root),
     )
 
 
@@ -569,7 +587,7 @@ def current(cfg, platform=None):
     if not (ROOT / "config").is_dir() or (ROOT / "disabled").exists():
         return None
     try:
-        version = tuple((ROOT / "config" / f"{name}.json").stat().st_mtime_ns for name in FILES)
+        version = tuple((ROOT / "config" / f"{name}.json").stat().st_mtime_ns for name in FILES) + lexicon.version(ROOT)
         if version != _version:
             _cache = load(ROOT)
             _version = version

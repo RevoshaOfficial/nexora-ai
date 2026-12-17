@@ -1,0 +1,290 @@
+{
+  "open {target}": [
+    "open",
+    "open up",
+    "launch",
+    "pull up",
+    "bring up",
+    "fire up",
+    "load",
+    "start",
+    "start up",
+    "get me",
+    "show me",
+    "go to",
+    "go on",
+    "take me to",
+    "jump to",
+    "I need",
+    "pop open",
+    "load up",
+    "boot up",
+    "head over to",
+    "pop into",
+    "bring me",
+    "fetch",
+    "pull open",
+    "pop up",
+    "start the app",
+    "can i have"
+  ],
+  "close {target}": [
+    "close",
+    "shut",
+    "get rid of",
+    "close down",
+    "shut down",
+    "dismiss",
+    "shut down the window for"
+  ],
+  "switch to {target}": [
+    "switch to",
+    "focus",
+    "switch over to",
+    "go back to",
+    "bring me back to",
+    "hop over to",
+    "jump back to"
+  ],
+  "quit {target}": [
+    "quit",
+    "exit",
+    "kill"
+  ],
+  "minimise this": [
+    "put that away",
+    "get this out of the way",
+    "minimise this window",
+    "minimize this window"
+  ],
+  "hide this": [
+    "hide this window",
+    "hide the current app"
+  ],
+  "maximise this": [
+    "make it bigger",
+    "fill the screen",
+    "maximise this window",
+    "maximize this window"
+  ],
+  "restore that": [
+    "bring that back",
+    "reopen that",
+    "open it again",
+    "restore it"
+  ],
+  "move this left": [
+    "move this to the left",
+    "put this on the left",
+    "snap left",
+    "tile left",
+    "split the screen",
+    "split screen",
+    "left half",
+    "put this on the left half"
+  ],
+  "move this right": [
+    "move this to the right",
+    "put this on the right",
+    "snap right",
+    "tile right",
+    "right half",
+    "put this on the right half"
+  ],
+  "centre window": [
+    "centre this window",
+    "center this window",
+    "centre this",
+    "center this",
+    "centre the window",
+    "centre it",
+    "center it"
+  ],
+  "other monitor": [
+    "move this to the other monitor",
+    "move this to the other screen",
+    "next monitor",
+    "move to the next display",
+    "move this window to the other monitor",
+    "switch monitors"
+  ],
+  "next window": [
+    "switch windows",
+    "cycle windows",
+    "switch window"
+  ],
+  "next desktop": [
+    "go to the next desktop",
+    "next space",
+    "desktop right"
+  ],
+  "previous desktop": [
+    "go to the previous desktop",
+    "previous space",
+    "desktop left"
+  ],
+  "show desktop": [
+    "show the desktop",
+    "reveal desktop"
+  ],
+  "hide others": [
+    "hide everything else",
+    "hide other apps"
+  ],
+  "copy": [
+    "grab that",
+    "copy that",
+    "copy this",
+    "copy selection"
+  ],
+  "paste": [
+    "put that here",
+    "paste here",
+    "paste this",
+    "paste that here"
+  ],
+  "cut": [
+    "cut this",
+    "cut that",
+    "cut the selection"
+  ],
+  "undo": [
+    "reverse that",
+    "take that back",
+    "undo my last change"
+  ],
+  "redo": [
+    "put it back",
+    "redo that change"
+  ],
+  "select all": [
+    "select everything",
+    "highlight everything",
+    "highlight all"
+  ],
+  "save": [
+    "save this",
+    "save my work",
+    "save the file",
+    "save document"
+  ],
+  "save as": [
+    "save a copy",
+    "save this as"
+  ],
+  "rename": [
+    "rename this",
+    "change the name",
+    "rename selection"
+  ],
+  "duplicate": [
+    "duplicate this",
+    "make a copy",
+    "duplicate selection"
+  ],
+  "escape": [
+    "dismiss this",
+    "get out of this",
+    "press escape",
+    "hit escape",
+    "back out",
+    "dismiss the dialog"
+  ],
+  "enter": [
+    "press return",
+    "hit return",
+    "press enter",
+    "hit enter"
+  ],
+  "screenshot": [
+    "screenshot",
+    "take a screenshot",
+    "capture this",
+    "capture the screen",
+    "screen grab",
+    "grab a screenshot"
+  ],
+  "lock screen": [
+    "lock",
+    "lock my mac",
+    "lock the computer",
+    "lock my computer",
+    "lock the screen"
+  ],
+  "new window": [
+    "open a new window",
+    "another window",
+    "open another window",
+    "make a new window",
+    "give me a new window"
+  ],
+  "new chat": [
+    "start a new chat",
+    "fresh chat",
+    "open a new chat"
+  ],
+  "get info": [
+    "file info",
+    "show file info",
+    "show details"
+  ],
+  "quick look": [
+    "preview this file",
+    "preview selection"
+  ],
+  "new folder": [
+    "make a folder",
+    "create a folder",
+    "create a new folder"
+  ],
+  "parent folder": [
+    "go up a folder",
+    "folder up",
+    "go to the parent folder"
+  ],
+  "print": [
+    "print this",
+    "open print dialog"
+  ],
+  "preferences": [
+    "open preferences",
+    "app settings",
+    "open app settings",
+    "open settings for this app"
+  ],
+  "bold": [
+    "make this bold",
+    "bold this"
+  ],
+  "italic": [
+    "italicise this",
+    "italicize this"
+  ],
+  "underline": [
+    "underline this"
+  ],
+  "paste plain": [
+    "paste without formatting",
+    "paste as plain text",
+    "paste and match style"
+  ],
+  "find": [
+    "show find",
+    "open find"
+  ],
+  "open downloads folder": [
+    "go to downloads",
+    "go to my downloads",
+    "show downloads folder",
+    "open my downloads",
+    "open my downloads folder",
+    "show my downloads"
+  ],
+  "open documents": [
+    "show my documents",
+    "documents folder"
+  ],
+  "open desktop": [
+    "open my desktop folder"
+  ]
+}

@@ -166,12 +166,18 @@ class WireGate(SafetyGate):
 
     def rule_check(self, cmd, held=()):
         control = getattr(self, "local_control", None)
+        if control and control.kind == "press" and control.operation in {
+            "enter", "lock_screen", "screenshot", "cut", "rename", "quit", "close_tab", "duplicate"
+        }:
+            from ..safety.gate import Verdict
+            check = super().rule_check(cmd, held)
+            return check or Verdict("confirm", control.operation.replace("_", " "))
         if control and control.kind == "player":
             # This frame is only a carrier for an AX-only player request. No Space is posted.
             from ..safety.gate import Verdict
             if (self.s.owner and "assistant.localControls" in self.s.capabilities and not held and not self.reported_held()
                     and cmd.verb == "press" and cmd.args["keys"] == ["space"]
-                    and control.operation in {"first","selected","pause","resume","full","skip"}):
+                    and control.operation in {"first","selected","pause","resume","full","skip","seek"}):
                 return Verdict("allow", "verified YouTube player control only")
             return Verdict("deny", "invalid player request")
         if control and control.kind == "browser_find":
@@ -195,6 +201,11 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        control = getattr(self, "local_control", None)
+        if control and control.kind == "press":
+            what = control.operation.replace("_", " ").capitalize() + " · " + control.text
+            if control.operation == "lock_screen":
+                what = "Lock this Mac"
         if getattr(self, "close_claude", False):
             what = "Close Claude window"
         action = getattr(self, "window_action", None)
@@ -211,6 +222,7 @@ class WireGate(SafetyGate):
             confirm_id=key,
             cmd_id=s.cmd_id,
             **({"window_action": action} if action else {}),
+            **({"lock_screen": True} if control and control.operation == "lock_screen" else {}),
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
@@ -317,7 +329,7 @@ class WireSink(Executor):
         )
         if control := getattr(self, "local_control", None):
             if (not s.owner or s.target_app or s.private_capture or "assistant.localControls" not in s.capabilities
-                    or (control.keys and (cmd.verb != "press" or tuple(cmd.args["keys"]) != control.keys))
+                    or (control.keys and (cmd.verb != "press" or tuple(cmd.args["keys"]) != tuple("," if k == "comma" else k for k in control.keys)))
                     or (not control.keys and (cmd.verb!="open" or cmd.args["text"] != control.text))):
                 return ExecResult(cmd, error="stale_target")
             item["local_control"] = {"kind": control.kind, "op": control.operation,
@@ -367,7 +379,7 @@ class WireSink(Executor):
                 and s.mode in ("drive", "background") and not s.target_app and not s.private_capture
                 and s.owner and not s.local and not s.guard_tripped() and not s.frames_held):
             from pathlib import Path
-            if s.play_file(Path(cmd.args["text"])):
+            if s.play_file(Path(cmd.args["text"]), getattr(self, "playlist", None)):
                 return ExecResult(cmd, posted_t=s.clock.now())
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])

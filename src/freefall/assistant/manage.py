@@ -101,6 +101,8 @@ def setup():
     for default in (ROOT.parent / "scripts/assistant-defaults").glob("*.json"):
         if not (ROOT / "config" / default.name).exists():
             shutil.copy(default, ROOT / "config")
+    from .lexicon import install
+    install(ROOT)
     load(ROOT)
     for path, (url, digest) in FILES.items():
         if not path.exists():
@@ -263,6 +265,7 @@ def main(args):
         "models/whisper-turbo",
         "runtime",
         "config",
+        "config/vocabulary",
         "logs",
     )
     if ROOT.is_symlink() or any((ROOT / p).is_symlink() for p in managed):

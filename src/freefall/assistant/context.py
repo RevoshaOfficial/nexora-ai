@@ -24,7 +24,7 @@ EDIT_PATTERNS = {
     "find": r"(?:open (?:the )?find bar|find(?: in (?:this|the) (?:document|file|note))?)",
 }
 KEYS = {
-    "top": ("home",), "bottom": ("end",), "next_page": ("pagedown",), "previous_page": ("pageup",),
+    "copy": ("cmd", "c"), "top": ("home",), "bottom": ("end",), "next_page": ("pagedown",), "previous_page": ("pageup",),
     "new_tab": ("cmd", "t"), "reopen_tab": ("cmd", "shift", "t"),
     "next_tab": ("control", "tab"), "previous_tab": ("control", "shift", "tab"),
     "back": ("cmd", "["), "forward": ("cmd", "]"), "reload": ("cmd", "r"),

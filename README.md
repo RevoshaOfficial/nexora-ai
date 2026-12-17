@@ -51,6 +51,8 @@ Start in **Dry Run** to see what the assistant would do. Choose **Drive** when y
 
 ## Teach it your vocabulary
 
+See the [everyday command examples and JSON guide](VOICE_COMMANDS.md). Open **Settings → Voice → Open command vocabulary** to customise phrases on your Mac.
+
 Say **“Chat, when I say uni, I mean Blackboard”** and choose **Save** in the menu. Next time, say **“open uni.”** You can also edit `local/config/aliases.json` directly. The [example configuration](https://github.com/SnakeCherry/Yo-Chat/blob/main/scripts/assistant-defaults/aliases.json) includes app nicknames, folders and websites.
 
 When a prompt says **Say yes or no**, say **yes**, **yeah**, **yep**, **sure** or **go ahead** to approve the displayed action. Say **no**, **nah**, **nope** or **cancel** to decline. Use the phrase on its own. Outside a prompt, **cancel** still stops the current task. With microphone permission, Yo Chat listens locally for up to 10 seconds, even when hands-free is off. You can answer without the wake phrase or talk keys. The menu bar shows **Mic · Yes or no**. Anyone nearby can answer. Disable **Settings → Voice → Listen for confirmation replies** to use the buttons, talk keys or your usual hands-free window instead. For a task switch, **yes** interrupts the current task and **no** keeps it running. Choose **Do next** in the app to queue instead.
