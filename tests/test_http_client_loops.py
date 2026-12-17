@@ -228,6 +228,8 @@ def test_proxy_exclusions_rotate_only_remote_clients_and_close_retired_pools(mon
             await client(remote).post(remote)
             await client(remote).get(remote)
             assert len(clients) == 2
+            assert clients[0].timeout.read == _http.LOCAL_TIMEOUT.read
+            assert clients[1].timeout.read == _http.DEFAULT_TIMEOUT.read
             pending = asyncio.create_task(client(remote).post(remote + "/hold"))
             await asyncio.wait_for(started.wait(), 3)
             settings["no"] = "model.invalid"
