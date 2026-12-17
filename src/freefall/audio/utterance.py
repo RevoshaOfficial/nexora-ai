@@ -31,6 +31,18 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
     return any(rms_dbfs(pcm[i : i + step]) > SILENCE_DBFS for i in range(0, len(pcm), step))
 
 
+def recovery_audio(pcm: bytes, rate: int) -> bytes:
+    """For an audible local clip only. Leave the original speech intact."""
+    import array
+
+    samples = array.array("h", pcm)
+    peak = max(map(abs, samples), default=0)
+    if 0 < peak < 8192:
+        gain = min(8, 8192 / peak)
+        pcm = array.array("h", (round(x * gain) for x in samples)).tobytes()
+    return bytes(int(rate * 0.15) * 2) + pcm + bytes(int(rate * 0.2) * 2)
+
+
 # [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
 _TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
 

@@ -1266,3 +1266,53 @@ def test_metrics_are_numeric_only(library):
     summary = report(path)
     assert "10.50" in summary and "19.00" in summary and "20/20" in summary
     assert "expose" not in summary
+
+
+@pytest.mark.parametrize("preview,answers,calls", [
+    ("[BLANK_AUDIO]", ["open Firefox"], 1),
+    (None, ["(music)", "open Firefox"], 2),
+    (None, ["open Firefox"], 1),
+    ("open Firefox", [], 0),
+])
+def test_loopback_speech_recovery(router, monkeypatch, preview, answers, calls):
+    from freefall.audio.stt import LocalWhisper
+    from freefall.assistant import services
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", services.SPEECH_URL)
+    transcribe = AsyncMock(side_effect=answers)
+    monkeypatch.setattr(LocalWhisper, "transcribe", transcribe)
+    assert "--prompt" not in services.commands()[services.SPEECH_PORT]
+
+    async def go():
+        async with client("drive", stt="whisper-local") as (_, s):
+            s.start = AsyncMock()
+            clip = b"\x00\x01" * 12000
+            early = SimpleNamespace(take=AsyncMock(return_value=preview)) if preview else None
+            await s.listen(clip, early)
+            s.start.assert_awaited_once_with("open Firefox", user=True)
+            assert transcribe.await_count == calls
+            if calls == 2 or preview == "[BLANK_AUDIO]":
+                padded, rate = transcribe.await_args.args
+                assert rate == 24000 and len(padded) == len(clip) + 16800
+                assert padded[7200:7202] == b"\x00\x08"
+
+    asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_quiet_input_and_unclear_words_never_execute(router, monkeypatch):
+    from freefall.audio.stt import LocalWhisper
+    from freefall.assistant import services
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", services.SPEECH_URL)
+    transcribe = AsyncMock(return_value="[BLANK_AUDIO]")
+    monkeypatch.setattr(LocalWhisper, "transcribe", transcribe)
+
+    async def go():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.start = AsyncMock()
+            for clip, message in [(bytes(4800), "Hold"), (bytes(48000), "Mic quiet"),
+                                  (b"\x00\x01" * 12000, "Audio heard")]:
+                await s.listen(clip)
+                assert (await until(ws, "error", code="audio"))["message"].startswith(message)
+            assert transcribe.await_count == 2 and not s.start.called
+    asyncio.run(asyncio.wait_for(go(), 5))
