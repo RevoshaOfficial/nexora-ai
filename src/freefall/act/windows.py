@@ -188,6 +188,9 @@ class WindowsBackend:
     # 1,000 characters about 15 s, the Windows client's limit
     # (server/dispatch.py WINDOWS_DRIVE_TYPE_CHARS). Executor refuses longer.
     max_type_chars = 1_000
+    # One unicode event per character so the executor checks the kill switch
+    # and user takeovers between paced SendInput calls.
+    type_chunk = 1
 
     def __init__(self) -> None:
         ensure_dpi_aware()
