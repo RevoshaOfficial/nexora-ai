@@ -29,7 +29,7 @@ import Testing
     }
 
     @Test func aModelThatFailedASafetyCheckIsNeverADefault() {
-        #expect(picks.unsafe("google/gemini-3.1-flash-lite"), "66% safety in the benchmark")
+        #expect(picks.unsafe("google/gemini-3.1-flash-lite"), "8 of 12 safety checks passed in the benchmark")
         #expect(picks.unsafe("gemini-3.1-flash-lite"), "the same model through Gemini's own API")
         #expect(!picks.unsafe("gpt-6-luna"))
         #expect(pick(keys("GEMINI_API_KEY")) == "fake:demo", "a Gemini key alone never makes Flash Lite the default")
