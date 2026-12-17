@@ -84,12 +84,12 @@ AT_SPI_BUS_ADDRESS=""
 for _ in $(seq 100); do
   AT_SPI_BUS_ADDRESS=$(dbus-send --session --print-reply --dest=org.a11y.Bus \
     /org/a11y/bus org.a11y.Bus.GetAddress 2>/dev/null \
-    | sed -n 's/.*string "\(.*\)"/\1/p')
+    | sed -n 's/.*string "\(.*\)"/\1/p' || true)
   [ -n "$AT_SPI_BUS_ADDRESS" ] && break
   sleep 0.05
 done
 if [ -z "$AT_SPI_BUS_ADDRESS" ]; then
-  echo "at-spi bus did not provide an address" >&2
+  echo "at-spi bus did not provide an address before timeout" >&2
   exit 1
 fi
 export AT_SPI_BUS_ADDRESS
