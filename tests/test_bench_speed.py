@@ -251,7 +251,7 @@ def test_only_a_single_left_click_activates_the_pixel_target(bench, line):
     assert not fx.clicked_search
 
 
-@pytest.mark.parametrize("script", ['open "MissingApp"\n---\nclick {button}', "click 5000 5000\nclick {button}"])
+@pytest.mark.parametrize("script", ['open "MissingApp"\n---\nclick {button}', "click 5000 5000\n---\nclick {button}"])
 def test_failed_or_rejected_prefix_is_not_a_clean_hit(bench, tmp_path, monkeypatch, script):
     (run,) = click_runs(bench, tmp_path, monkeypatch, script)
     assert run["state"] == "done" and run["acted"] == ["click 734 144"]
