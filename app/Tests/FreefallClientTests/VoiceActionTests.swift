@@ -81,4 +81,35 @@ struct VoiceActionTests {
         #expect(!Executor(mode: .dryRun, targetApp: "Safari").closeClaude(cmd).ok)
         #expect(!Executor(mode: .dryRun).closeClaude(.press(keys: ["cmd", "q"])).ok)
     }
+    @Test func scopedActionsRejectWrongModesAndKeys() {
+        let dry = Executor(mode: .dryRun)
+        let left = Command.press(keys: ["fn", "control", "left"])
+        let next = Command.press(keys: ["cmd", "right"])
+        #expect(dry.scopedAction("window", bundle: "com.apple.Notes", command: left, active: { true }).ok)
+        #expect(!dry.scopedAction("window", bundle: "com.apple.Notes", command: next, active: { true }).ok)
+        #expect(dry.scopedAction("media", bundle: "com.apple.Music", command: next, active: { true }).ok)
+        #expect(!dry.scopedAction("media", bundle: "com.apple.Notes", command: next, active: { true }).ok)
+        #expect(!Executor(mode: .guide).scopedAction("window", bundle: "com.apple.Notes", command: left, active: { true }).ok)
+        #expect(!dry.findText("deadline", bundle: "com.apple.Terminal", active: { true }).ok)
+        #expect(dry.findText("deadline", bundle: "org.mozilla.firefox", active: { true }).ok)
+    }
+
+    @Test func scopedEditDoesNotAllowArbitraryChords() {
+        let dry = Executor(mode: .dryRun)
+        let copy = Command.press(keys: ["cmd", "c"])
+        #expect(dry.browserAction("com.apple.Notes", command: copy, editing: true).ok)
+        #expect(!dry.browserAction("com.apple.Terminal", command: copy, editing: true).ok)
+        #expect(!dry.browserAction("com.apple.Notes", command: .press(keys: ["cmd", "q"]), editing: true).ok)
+        #expect(!dry.browserAction("com.apple.Notes", command: .press(keys: ["cmd", "t"])).ok)
+    }
+
+    @Test func browserActionsAreBounded() {
+        let tab = Command.press(keys: ["cmd", "t"])
+        let dry = Executor(mode: .dryRun)
+        #expect(dry.browserAction("org.mozilla.firefox", command: tab).ok)
+        #expect(!dry.browserAction("com.apple.Terminal", command: tab).ok)
+        #expect(!dry.browserAction("org.mozilla.firefox", command: .press(keys: ["cmd", "q"])).ok)
+        #expect(!Executor(mode: .guide).browserAction("org.mozilla.firefox", command: tab).ok)
+        #expect(!Executor(mode: .dryRun, targetApp: "Kitty").browserAction("org.mozilla.firefox", command: tab).ok)
+    }
 }

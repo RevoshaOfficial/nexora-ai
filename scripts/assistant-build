@@ -2,16 +2,41 @@
 # Build one local Spark app. The standard build path is a relative alias.
 set -eu
 cd "$(dirname "$0")/.."
+# A linked worktree may publish to the main checkout without changing its branch.
+root=$(cd "${YOCHAT_INSTALL_ROOT:-$PWD}" && pwd -P)
+test "$(git rev-parse --path-format=absolute --git-common-dir)" = "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)" || exit 1
+python="$root/.venv/bin/python"
+test -x "$python" || exit 1
 mkdir -p local/cache/tmp local/logs
 export CLANG_MODULE_CACHE_PATH="$PWD/local/cache/clang" TMPDIR="$PWD/local/cache/tmp"
+installed="$root/local/YoChat.app/Contents/Info.plist"
+previous=$(stat -f '%d:%i:%m' "$installed" 2>/dev/null || echo missing)
 swift build --package-path app --cache-path "$PWD/local/cache/swift" -c release --product YoChat
 stage=$(mktemp -d "$TMPDIR/build.XXXXXXXX")
 dest="$stage/YoChat.app"
 mkdir -p "$dest/Contents/MacOS" "$dest/Contents/Resources"
 cp app/.build/release/YoChat "$dest/Contents/MacOS/YoChat"
 cp app/Resources/Freefall-Info.plist "$dest/Contents/Info.plist"
+"$python" - "$dest/Contents/Resources/brain/freefall" <<'BRAIN'
+import shutil, sys
+shutil.copytree("src/freefall", sys.argv[1], ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+BRAIN
+PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 PYTHONPATH="$dest/Contents/Resources/brain" "$python" - <<'VERIFY'
+from pathlib import Path
+from freefall import assistant
+from freefall.server.session import Session
+import os
+assert assistant.SOURCE == Path(os.environ["PYTHONPATH"]).resolve()
+VERIFY
+plutil -insert YoChatRevision -string "$(git rev-parse --short HEAD)" "$dest/Contents/Info.plist"
 cp assets/stripe-icon.png "$dest/Contents/Resources/"
-cp app/Resources/AppIcon.icns "$dest/Contents/Resources/"
+# A separate worktree can retain the installed personal icon without
+# committing it or importing unrelated edits from the installation checkout.
+icon=app/Resources/AppIcon.icns
+if [ "${YOCHAT_KEEP_ICON:-0}" = 1 ] && [ -f "$root/local/YoChat.app/Contents/Resources/AppIcon.icns" ]; then
+    icon="$root/local/YoChat.app/Contents/Resources/AppIcon.icns"
+fi
+cp "$icon" "$dest/Contents/Resources/"
 plutil -insert FreefallSparkModel -string "${FREEFALL_SPARK_MODEL:-holo4-27b}" "$dest/Contents/Info.plist"
 # Sign with FREEFALL_SIGN_ID if set, else your first "Apple Development" certificate
 # in the login keychain, else ad hoc. A stable identity keeps macOS permissions across rebuilds.
@@ -21,7 +46,12 @@ if [ "$sign_id" = "-" ]; then echo "Signing ad hoc (no Apple Development certifi
 codesign --force --options runtime --entitlements app/Resources/Freefall.entitlements --sign "$sign_id" "$dest"
 codesign --verify --strict "$dest"
 # Atomically swap complete bundles. Never truncate a running executable.
-.venv/bin/python - "$dest" <<'SWAP'
+cd "$root"
+if [ "$(stat -f '%d:%i:%m' "$installed" 2>/dev/null || echo missing)" != "$previous" ]; then
+    echo "Another build changed the installed app. Keeping that installation." >&2
+    exit 1
+fi
+"$python" - "$dest" <<'SWAP'
 import ctypes, os, pathlib, shutil, sys
 src = pathlib.Path(sys.argv[1])
 dst = pathlib.Path("local/YoChat.app")

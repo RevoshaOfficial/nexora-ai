@@ -544,6 +544,9 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// element's centre when AX focus fails.
     public var ax_only: Bool?
     public var close_claude: Bool?
+    public var browser_bundle: String?
+    public var edit_bundle: String?
+    public var scoped_kind: String?
     public var window_action: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil) {

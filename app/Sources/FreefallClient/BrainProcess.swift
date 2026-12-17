@@ -165,6 +165,14 @@ public final class BrainProcess {
         p.arguments = cmd.arguments
         let token = BrainLaunch.newOwnerToken()
         p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
+        if Bundle.main.object(forInfoDictionaryKey: "YoChatRevision") != nil,
+           let brain = Bundle.main.resourceURL?.appendingPathComponent("brain") {
+            guard FileManager.default.fileExists(atPath: brain.appendingPathComponent("freefall/cli.py").path)
+            else { return .failed("Yo Chat is missing its bundled assistant. Rebuild the app.") }
+            p.environment?["PYTHONPATH"] = brain.path
+            p.environment?["PYTHONDONTWRITEBYTECODE"] = "1"
+            p.environment?["PYTHONSAFEPATH"] = "1"
+        }
         if Bundle.main.object(forInfoDictionaryKey: "FreefallSparkModel") != nil,
            providerSpec.hasPrefix("openai-compatible:") {
             p.environment?["FREEFALL_ASSISTANT_SPARK"] = "1"

@@ -260,6 +260,9 @@ public final class ClientSession {
         c.append("assistant.closeClaude")
         c.append("assistant.windowActions")
         c.append("assistant.youtube")
+        c.append("assistant.browser")
+        c.append("assistant.edit")
+        c.append("assistant.player")
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -938,7 +941,7 @@ public final class ClientSession {
                     if t.text.hasPrefix("Heard “") {
                         if overlay?.model.voiceCaption == nil { overlay?.model.caption(t.text, stage: "HEARD") }
                     } else {
-                        let done = ["Opened ", "Closed ", "Done ·", "Saved ", "Paused ", "Music paused",
+                        let done = ["Playing · ", "Started mpv · ", "Opened ", "Closed ", "Done ·", "Saved ", "Paused ", "Music paused",
                                     "Music resumed", "Volume ", "Shortcut sent", "You’re welcome"]
                         let stage = done.contains(where: { t.text.hasPrefix($0) }) ? "DONE"
                             : t.text.contains("?") ? "CLARIFY" : "YO CHAT"
@@ -1286,11 +1289,27 @@ public final class ClientSession {
         }
         let window = pendingWindow.flatMap { $0.id == cmd.cmd_id && $0.action == cmd.window_action ? $0.window : nil }
         pendingWindow = nil
+        // Snapshot screen geometry on the main thread. The serial input queue
+        // must never synchronously wait on the main queue during Stop.
+        let areas: [CGRect] = cmd.scoped_kind == "window" ? NSScreen.screens.map { screen in
+            let area = screen.visibleFrame
+            return CGRect(x: area.minX, y: CGDisplayBounds(CGMainDisplayID()).height - area.maxY,
+                          width: area.width, height: area.height)
+        } : []
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             let out: ExecOutcome
-            if let action = cmd.window_action {
+            if let bundle = cmd.edit_bundle {
+                out = backend.scopedAction(cmd.scoped_kind, bundle: bundle, command: command, areas: areas,
+                                           active: { self.generation == ticket })
+            } else if let bundle = cmd.browser_bundle {
+                if case .type(let query) = command {
+                    out = backend.findText(query, bundle: bundle, active: { self.generation == ticket })
+                } else {
+                    out = backend.browserAction(bundle, command: command)
+                }
+            } else if let action = cmd.window_action {
                 out = backend.windowAction(action, command: command, approved: window, active: { self.generation == ticket })
             } else if cmd.close_claude == true {
                 out = backend.closeClaude(command)

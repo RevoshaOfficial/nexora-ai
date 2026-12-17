@@ -714,6 +714,40 @@ public final class Executor {
         return node.node(kAXFocusedWindowAttribute) ?? node.node(kAXMainWindowAttribute)
     }
 
+    // On the serial input queue, pin keys to the expected app for this
+    // command only. Drive also rechecks its process before each key event.
+    func browserAction(_ bundle: String, command: Command, editing: Bool = false) -> ExecOutcome {
+        let failure = ExecOutcome(ok: false, error: editing ? "edit_changed" : "browser_changed", via: "none")
+        let browser = ["org.mozilla.firefox", "com.apple.Safari", "com.google.Chrome",
+                       "com.brave.Browser", "com.microsoft.edgemac"].contains(bundle)
+        let editor = ["com.apple.TextEdit", "com.apple.Notes", "com.microsoft.VSCode",
+                      "com.apple.iWork.Pages"].contains(bundle)
+        guard targetApp == nil, held.isEmpty, mode != .guide, case .press(let keys) = command else { return failure }
+        let chord = keys.joined(separator: "+")
+        if editing {
+            guard browser || editor, ["cmd+c", "cmd+a", "cmd+z", "cmd+shift+z", "cmd+f", "cmd+v"].contains(chord)
+            else { return failure }
+        } else {
+            guard browser, ["home", "end", "pageup", "pagedown", "cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab", "cmd+[", "cmd+]",
+                            "cmd+r", "cmd+f", "cmd+l", "cmd+=", "cmd+-", "cmd+0"].contains(chord)
+            else { return failure }
+        }
+        if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run") }
+        guard let front = Apps.frontmost, front.bundleIdentifier == bundle,
+              Apps.find(bundle)?.processIdentifier == front.processIdentifier else { return failure }
+        if editing && (chord == "cmd+v" || chord == "cmd+z" || chord == "cmd+shift+z") {
+            guard let focus = AXNode.application(pid: front.processIdentifier).focused,
+                  ["AXTextArea", "AXTextField", "AXComboBox"].contains(focus.role),
+                  focus.string(kAXSubroleAttribute) != "AXSecureTextField",
+                  Apps.frontmost?.processIdentifier == front.processIdentifier else { return failure }
+        }
+        let restricted = restrictClicksToTarget
+        targetApp = bundle
+        restrictClicksToTarget = true
+        defer { targetApp = nil; restrictClicksToTarget = restricted }
+        return execute(command, mapping: nil)
+    }
+
     // These commands still pass the normal safety gate. Never post a blind Space
     // or Cmd+W to whatever happens to have focus after a confirmation.
     func windowAction(_ action: String, command: Command, approved: AXNode?, active: () -> Bool) -> ExecOutcome {
@@ -912,6 +946,16 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
+        // An already-running app with an existing window can be activated
+        // without another LaunchServices request. A hidden or windowless app
+        // still needs the normal reopen event.
+        if assistantFirefox, mode == .drive, case .app(let path) = target,
+           let pid = runningPID(path), let app = NSRunningApplication(processIdentifier: pid),
+           app.bundleURL?.path == path, !app.isHidden, !app.isTerminated, app.isFinishedLaunching,
+           Self.focusedWindow(app) != nil, app.isActive || app.activate(options: []) {
+            return ExecOutcome(ok: true, via: "activate", postedAt: t,
+                               observed: ["open": "app", "opened_app": app.localizedName ?? name])
+        }
         if let err = performOpen(target, mode == .drive) { return fail(err) }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open

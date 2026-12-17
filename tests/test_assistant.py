@@ -35,6 +35,8 @@ def router(monkeypatch, tmp_path):
         ("Chat, open Gmail", "https://mail.google.com/mail/u/0/"),
         ("Chat, open G mail", "https://mail.google.com/mail/u/0/"),
         ("Open Safari", "Safari"),
+        ("Pull up Downloads", "Downloads"),
+        ("Bring up Documents", "Documents"),
         ("Chat, open the browser", "Firefox"),
         ("Chat open Claude", "Claude"),
         ("open-clawed.", "Claude"),
@@ -858,3 +860,409 @@ def test_pause_and_volume_use_native_controls(router, monkeypatch):
             await s.job
 
     asyncio.run(asyncio.wait_for(go(), 4))
+
+
+@pytest.mark.parametrize("phrase,fmt", [
+    ("Download this song", "mp3"), ("Download this audio", "mp3"),
+    ("Download this video", "mp4"), ("Save this video!", "mp4"),
+    ("Download this as MP3", "mp3"), ("Download this as MP4", "mp4"),
+    ("save the video as an MP3", "mp3"), ("download this song as MP 4.", "mp4"),
+    ("download video https://youtu.be/B402rKl4bUg", "mp4"),
+])
+def test_download_formats(phrase, fmt):
+    from freefall.assistant import download
+    match = download.REQUEST.fullmatch(phrase)
+    assert match and download.requested_format(match) == fmt
+
+
+def test_video_and_audio_downloads_are_independent(router, monkeypatch):
+    from freefall.assistant import download
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    root = assistant.ROOT
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(Path, "home", lambda: root)
+    monkeypatch.setattr(router, "classify", AsyncMock(side_effect=AssertionError("Unexpected Qwen call")))
+    router.folders["music"] = str(root)
+    binary = root / ".local/bin/yt-dlp"
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o700)
+    video = "B402rKl4bUg"
+    link = f"https://www.youtube.com/watch?v={video}"
+    formats = []
+    waiting = asyncio.Event()
+    killed = Mock()
+    monkeypatch.setattr(download.os, "killpg", killed)
+
+    async def launch(*args, **opts):
+        fmt = args[args.index("-t") + 1]
+        formats.append(fmt)
+        assert args[-1] == link and "--no-playlist" in args
+        (Path(opts["cwd"]) / f"Song [{video}].{fmt}").write_bytes(b"media")
+        if len(formats) == 4:
+            async def wait():
+                if not killed.called:
+                    waiting.set()
+                    await asyncio.Event().wait()
+                return -9
+            return SimpleNamespace(returncode=None, pid=12345, wait=wait)
+        return SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0))
+
+    async def go():
+        async with client("drive") as (ws, s):
+            monkeypatch.setattr(download.asyncio, "create_subprocess_exec", launch)
+            s.capabilities.add("assistant.youtube")
+            for phrase in ["download this video", "download this song", "save this video"]:
+                await s.start(phrase, user=True)
+                event = await until(ws, "assistant.video.request")
+                await send(ws, "assistant.video.reply", id=event["id"], video=video)
+                await s.download_job
+            assert formats == ["mp4", "mp3"]
+            for fmt in formats:
+                assert (root / f"Song [{video}].{fmt}").read_bytes() == b"media"
+            videos = root / "Videos"
+            videos.mkdir()
+            router.folders["videos"] = str(videos)
+            await s.start(f"download video {link}&list=RDxyz&start_radio=1", user=True)
+            await s.download_job
+            output = videos / f"Song [{video}].mp4"
+            assert output.is_file()
+            output.unlink()
+            await s.start("download https://www.youtube.com/playlist?list=abc", user=True)
+            await s.download_job
+            assert len(formats) == 3
+            await s.start("download video " + link, user=True)
+            await waiting.wait()
+            await s.start("save this video", user=True)
+            assert len(formats) == 4 and not s.download_job.done()
+            await s.start("open Claude", user=True)
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert command["line"] == 'open "Claude"'
+            await ack(ws, command)
+            await s.job
+            await s.stop()
+            assert killed.called and not list(videos.iterdir())
+            assert s.download_job.cancelled()
+
+    asyncio.run(asyncio.wait_for(go(), 6))
+
+
+@pytest.mark.parametrize("prefix", ["", "Please ", "Could you ", "Can you please ", "Would you "])
+@pytest.mark.parametrize("suffix", ["", ".", ", please", "?"])
+@pytest.mark.parametrize("phrase,keys", [
+    ("open a new tab", "cmd+t"), ("open another tab", "cmd+t"),
+    ("restore the last closed tab", "cmd+shift+t"), ("switch to the next tab", "control+tab"),
+    ("previous tab", "control+shift+tab"), ("reload this page", "cmd+r"),
+    ("go back", "cmd+["), ("go forward", "cmd+]"), ("select the address bar", "cmd+l"),
+    ("find on this page", "cmd+f"), ("reset zoom", "cmd+0"),
+])
+def test_contextual_native(router, prefix, suffix, phrase, keys):
+    router.classify = AsyncMock(side_effect=AssertionError)
+    action, route, _ = asyncio.run(router.route(prefix + phrase + suffix, contextual=True, app="Firefox"))
+    assert route == "Native" and action.text == "org.mozilla.firefox"
+    assert instant.plan(action, 800, 600, None) == ["press " + keys]
+
+
+def test_browser_memory_and_fallback(router):
+    from freefall.assistant import context
+    history = context.History()
+    bundle = context.browser("Firefox")
+    tab = context.match("open a new tab", bundle)
+    history.remember(tab, 1)
+    assert context.match("another one", bundle, history.last(60, bundle)) == tab
+    assert context.match("another one", bundle, history.last(61, bundle)).kind == "clarify"
+    history.remember(tab, 64)
+    assert history.last(65, context.browser("Safari")) is None
+    assert context.match("go back", None).kind == "clarify"
+    assert context.match("open a new tab", None).steps[-1] == tab
+    assert context.match("search for rock & roll", bundle).text.endswith("rock+%26+roll")
+    assert context.match("go back twice", bundle).steps == (context.action("back", bundle),) * 2
+    for text in ("don't open a new tab", "type open a new tab", "open a new tab and research laptops"):
+        assert context.match(text, bundle) is None
+
+
+def test_browser_wire_and_followup(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    router.classify = AsyncMock(side_effect=AssertionError)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.browser")
+            s.state["frontmost_bundle"] = "org.mozilla.firefox"
+            for phrase in ("Chat, open a new tab", "another one"):
+                await s.start(phrase, user=True)
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == "press cmd+t" and cmd["browser_bundle"] == "org.mozilla.firefox"
+                await ack(ws, cmd)
+                await s.job
+            await s.stop()
+            assert not s.browser_history.actions
+    asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_browser_classifier_is_constrained_and_scoped(router, monkeypatch):
+    (assistant.ROOT / "runtime/router.pid").touch()
+    def answer(action):
+        return httpx.Response(200, request=httpx.Request("POST", "http://127.0.0.1/"),
+                              json={"choices": [{"message": {"content": json.dumps({"action": action})}}]})
+    post = AsyncMock(side_effect=[answer("next_tab"), answer("shell")])
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    text = "jump one tab to the right"
+    intent, route, _ = asyncio.run(router.route(text, contextual=True, app="Firefox"))
+    assert route == "Local" and intent.keys == ("control", "tab")
+    router.acknowledge(text, intent, True)
+    assert asyncio.run(router.route(text, contextual=True, app="Firefox"))[0] == intent
+    assert asyncio.run(router.route(text, contextual=True, app="Safari"))[1] == "Spark"
+    assert post.await_count == 2
+
+
+def test_parallel_formats_and_failure_captions(router, monkeypatch):
+    from pathlib import Path
+    from freefall.assistant import download
+
+    root = assistant.ROOT
+    monkeypatch.setattr(download, "ROOT", root)
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(Path, "home", lambda: root)
+    router.folders["music"] = str(root)
+    binary = root / ".local/bin/yt-dlp"
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o700)
+    running = set()
+    both = asyncio.Event()
+
+    async def launch(*args, **opts):
+        fmt = args[args.index("-t") + 1]
+        running.add(fmt)
+        if len(running) == 2:
+            both.set()
+        await both.wait()
+        if fmt == "mp3":
+            (Path(opts["cwd"]) / "Track [B402rKl4bUg].mp3").write_bytes(b"audio")
+        code = int(fmt == "mp4")
+        return SimpleNamespace(returncode=code, wait=AsyncMock(return_value=code))
+
+    async def go():
+        async with client("drive") as (_, s):
+            monkeypatch.setattr(download.asyncio, "create_subprocess_exec", launch)
+            monkeypatch.setattr(s, "assistant_notice", AsyncMock())
+            for fmt in ("mp3", "mp4"):
+                await s.start(f"download https://youtu.be/B402rKl4bUg as {fmt}", user=True)
+            await asyncio.gather(*s.downloads.values())
+            assert running == {"mp3", "mp4"}
+            messages = [call.args[0] for call in s.assistant_notice.await_args_list]
+            for prefix in ("Downloading one MP3", "Downloading one MP4", "Saved MP3", "MP4 download failed"):
+                assert any(m.startswith(prefix) for m in messages)
+            assert not list(root.glob(".yochat-*")) and not list(root.glob("*.mp4"))
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+@pytest.fixture
+def library():
+    # Keep fixture paths within the 200-character open command limit even
+    # when pytest nests its temporary base in a long worktree path.
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(dir=Path.cwd()) as folder:
+        yield Path(folder)
+
+
+def test_music_versions_and_bare_titles(router, library):
+    from freefall.assistant import music, wake
+    router.folders["music"] = str(library)
+    files = [
+        "Artist - Waka Waka (This Time for Africa) (Official World Cup Song) [pRpeEdMmmQ0].mp3",
+        "waka_waka_piano.mp3", "Band - Boys Don't Cry (Lyrics) [QRtZq39aMas].mp3",
+        "Band - Boys Don't Cry (Instrumental) [O20U69TTUIA].mp3", "Sarà perché ti amo.mp3",
+    ]
+    for filename in files:
+        (library / filename).touch()
+    router.classify = AsyncMock(side_effect=AssertionError("Qwen called"))
+    for text, idx in [
+        ("play Waka Waka", 0), ("play This Time For Africa", 0), ("put on waka waka piano", 1),
+        ("Boys Don’t Cry", 2), ("play boys dont cry by band", 2), ("play boys don't cry instrumental", 3),
+        ("could you play the song Waka Waka please?", 0), ("play Sara Perche Ti Amo", 4),
+    ]:
+        intent, route, _ = asyncio.run(router.route(text, contextual=True))
+        assert route == "Native" and intent.kind == "song" and intent.text == str(library / files[idx])
+    assert wake.interpret(router, "boys don't cry", False) == "command"
+    assert wake.interpret(router, "boys don't cry", True) == "ignore"
+    assert router.voice_action("play Waka Waka on YouTube").text.endswith("v=pRpeEdMmmQ0")
+    assert asyncio.run(router.route("type play Waka Waka", contextual=True))[0].kind == "type"
+    assert music.matches(library, "Waka") == ()
+    (library / "Second - Waka Waka.mp3").touch()
+    music.index.cache_clear()
+    for phrase in ("play Waka Waka", "play an unknown track"):
+        assert asyncio.run(router.route(phrase, contextual=True))[0].kind == "clarify"
+    assert router.shortcut("play Waka Waka by Artist").text.endswith(files[0])
+    assert router.shortcut("play ../Waka Waka") is None
+
+
+def test_library_wire_never_plans(router, monkeypatch, library):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    router.folders["music"] = str(library)
+    song = library / "Band - Boys Don't Cry (Lyrics) [QRtZq39aMas].mp3"
+    song.touch()
+    router.classify = AsyncMock(side_effect=AssertionError)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.browser")
+            for phrase in ("Yo Chat, boys don't cry", "play Boys Don't Cry"):
+                await s.start(phrase, user=True)
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == f'open "{song}"'
+                await ack(ws, cmd)
+                await s.job
+                assert "Boys Don't Cry" in (await until(ws, "live.transcript"))["text"]
+            await s.start("play a missing song", user=True)
+            assert "No MUSIC match" in (await until(ws, "live.transcript"))["text"]
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("bring up a fresh tab", ["press cmd+t"]),
+    ("go back two pages", ["press cmd+["] * 2),
+    ("go forward four times", ["press cmd+]"] * 4),
+    ("restore that tab", ["press cmd+shift+t"]),
+    ("find the word deadline", ["press cmd+f", 'type "deadline"']),
+    ("go to the bottom", ["press end"]),
+    ("next page", ["press pagedown"]),
+    ("next tab and zoom in", ["press control+tab", "press cmd+="]),
+    ("Could you get another tab going and look up the weather in Durham?",
+     ['open "https://www.google.com/search?q=the+weather+in+Durham"']),
+    ("search for laptops under £800", ['open "https://www.google.com/search?q=laptops+under+%C2%A3800"']),
+    ("move this window to the left", ["press fn+control+left"]),
+    ("maximise this window", ["press fn+control+up"]),
+    ("minimize the window", ["press cmd+m"]),
+    ("toggle fullscreen", ["press control+cmd+f"]),
+    ("next window", ["press cmd+grave"]),
+    ("copy the selected text", ["press cmd+c"]),
+    ("paste it", ["press cmd+v"]),
+    ("select all", ["press cmd+a"]),
+    ("redo", ["press cmd+shift+z"]),
+    ("next song", ["press cmd+right"]),
+    ("previous track", ["press cmd+left"]),
+    ("mute", ["press mute"]),
+])
+def test_desktop_registry(router, text, expected):
+    from freefall.commands import parse_line, Command
+    router.classify = AsyncMock(side_effect=AssertionError)
+    intent, route, _ = asyncio.run(router.route(text, contextual=True, app="Firefox",
+                                               editing=("org.mozilla.firefox", "AXTextArea")))
+    assert route == "Native"
+    assert instant.plan(intent, 800, 600, None) == expected
+    assert all(isinstance(parse_line(line), Command) for line in expected)
+
+
+@pytest.mark.parametrize("actions,accepted", [
+    (["next_tab", "zoom_in"], True), (["zoom_in", "next_tab"], False),
+    (["next_tab"], False), (["next_tab", "shell"], False),
+    (["next_tab", "pass"], False), (["next_tab", "zoom_in"] * 3, False),
+])
+def test_qwen_bounded_plan(router, monkeypatch, actions, accepted):
+    (assistant.ROOT / "runtime/router.pid").touch()
+    post = AsyncMock(return_value=httpx.Response(
+        200, request=httpx.Request("POST", "http://127.0.0.1/"),
+        json={"choices": [{"message": {"content": json.dumps({"actions": actions})}}]}))
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    text = "jump one tab to the right and increase magnification"
+    intent, route, _ = asyncio.run(router.route(text, contextual=True, app="Firefox"))
+    assert post.await_count == 1
+    assert post.await_args.kwargs["json"]["response_format"]["json_schema"]["schema"]["properties"]["actions"]["maxItems"] == 2
+    if accepted:
+        assert route == "Local" and instant.plan(intent, 800, 600, None) == ["press control+tab", "press cmd+="]
+        router.acknowledge(text, intent, True)
+        assert asyncio.run(router.route(text, contextual=True, app="Firefox"))[0] == intent
+        assert asyncio.run(router.route(text, contextual=True, app="Firefox", local_ready=False))[0] == intent
+        assert asyncio.run(router.route(text, contextual=True, app="Safari", local_ready=False))[0] is None
+        assert post.await_count == 1
+    else:
+        assert route == "Spark" and not intent
+
+
+def test_scoped_edit_and_focus(router):
+    for bundle, role in [("com.apple.Terminal", "AXTextArea"), ("com.apple.Notes", None), (None, None)]:
+        assert asyncio.run(router.route("paste", contextual=True, editing=(bundle, role)))[0].kind == "clarify"
+    assert asyncio.run(router.route("find the settings button on this page", app="Firefox", contextual=True))[1] == "Spark"
+
+
+def test_artist_and_history(router, library):
+    from freefall.assistant import context
+    router.folders["music"] = str(library)
+    (library / "Artist - Track (Lyrics).mp3").touch()
+    (library / "Artist - Another (Instrumental).mp3").touch()
+    song = asyncio.run(router.route("play something by Artist", contextual=True))[0]
+    assert song.text.endswith("Track (Lyrics).mp3")
+    history = context.History()
+    for i in range(7):
+        history.remember(song, i)
+    assert len(history.actions) == 5 and "Artist" not in repr(history.actions)
+    assert history.last(66, None) is None and not history.actions
+
+
+def test_wire_focus_and_clear(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.update(["assistant.browser", "assistant.edit"])
+            s.state.update(frontmost_bundle="com.apple.Notes", ax_focus={"role": "AXTextArea"})
+            await s.start("select all", user=True)
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["edit_bundle"] == "com.apple.Notes" and cmd["scoped_kind"] == "edit"
+            await ack(ws, cmd)
+            await s.job
+            assert s.browser_history.actions
+            await s.start("clear context", user=True)
+            assert not s.browser_history.actions
+    asyncio.run(asyncio.wait_for(go(), 6))
+
+
+def test_local_player_transport(router, library, monkeypatch):
+    from unittest.mock import Mock
+    from freefall.server import session
+
+    router.folders["music"] = str(library)
+    first = library / "Band - Boys Don't Cry (Lyrics).mp3"
+    second = library / "Shakira - Waka Waka (This Time for Africa).mp3"
+    first.touch()
+    second.touch()
+    mpv = library / ".nix-profile/bin/mpv"
+    mpv.parent.mkdir(parents=True)
+    mpv.touch()
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(session.Path, "home", lambda: library)
+    proc = Mock()
+    proc.poll.return_value = None
+    launch = Mock(return_value=proc)
+    monkeypatch.setattr(session.subprocess, "Popen", launch)
+    router.classify = AsyncMock(side_effect=AssertionError)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.update(["assistant.player", "assistant.browser"])
+            for spoken, expected in [("play Waka Waka", second), ("next song", first), ("previous track", second)]:
+                await s.start(spoken, user=True)
+                assert await s.job
+                assert launch.call_args.args[0][-2:] == ["--", str(expected)]
+                assert "Playing" in (await until(ws, "live.transcript"))["text"]
+            await s.start("pause", user=True)
+            proc.send_signal.assert_called_with(session.signal.SIGSTOP)
+            await s.start("resume", user=True)
+            proc.send_signal.assert_called_with(session.signal.SIGCONT)
+            await s.stop()
+            assert s.music_file is None and proc.terminate.called
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_metrics_are_numeric_only(library):
+    from freefall.assistant.metrics import report
+    path = library / "timings.jsonl"
+    path.write_text("bad line\n" + "".join(json.dumps(dict(route="Native", ack_ms=i, outcome="done",
+                                                           secret="do not expose")) + "\n" for i in range(1, 21)))
+    summary = report(path)
+    assert "10.50" in summary and "19.00" in summary and "20/20" in summary
+    assert "expose" not in summary

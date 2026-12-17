@@ -13,7 +13,7 @@ import tarfile
 import threading
 import time
 
-from . import ROOT, PORT, load, spark_environment
+from . import ROOT, PORT, load, music, spark_environment
 from .services import WHISPER_SOURCES, launch
 
 ENGINE = ROOT / "engines/llama.cpp"
@@ -161,10 +161,13 @@ def warm():
 
     def worker():
         try:
-            if MODEL.is_file() and SERVER.is_file() and not (ROOT / "disabled").exists():
-                settings = load(ROOT).settings
-                if settings["enabled"] and settings["classifier"]:
-                    start()
+            if (ROOT / "disabled").exists():
+                return
+            router = load(ROOT)
+            if router.settings["enabled"] and router.match_music_files:
+                music.matches(router.folders["music"], "")
+            if router.settings["enabled"] and router.settings["classifier"] and MODEL.is_file() and SERVER.is_file():
+                start()
         except (SystemExit, ValueError, KeyError, TypeError, OSError) as exc:
             print(f"Starting without classifier: {exc}", file=sys.stderr)
 
@@ -294,6 +297,9 @@ def main(args):
             print("Speech detection:", "Silero" if SILERO.is_file() else "Energy")
             print("Yo Chat:", "installed" if (ROOT / "models/wake/tokens.txt").exists() else "absent")
             print("qwen3-4b:", "installed" if MODEL.exists() else "absent", "router PID:", running())
+        case ["metrics"]:
+            from .metrics import report
+            print(report(ROOT / "logs/timings.jsonl"))
         case ["validate"]:
             load(ROOT)
             for path, (_, digest) in FILES.items():
@@ -335,7 +341,7 @@ def main(args):
             (ROOT / "versions.json").unlink(missing_ok=True)
         case _:
             raise SystemExit(
-                "Usage: assistant setup|build|app|run|start|stop|status|validate|models list|models remove qwen3-4b|uninstall"
+                "Usage: assistant setup|build|app|run|start|stop|status|metrics|validate|models list|models remove qwen3-4b|uninstall"
             )
 
 

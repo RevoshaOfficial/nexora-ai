@@ -13,6 +13,10 @@ public enum Theme {
     }
 
     public enum Palette {
+        public static let mint = dynamic(0x9DF0CF, 0x7DE3C3)
+        public static let lilac = dynamic(0xC9B8FF, 0xDDD0FF)
+        public static let titleBar = LinearGradient(colors: [sky, dynamic(0x7DE3C3, 0x7DE3C3)],
+                                                    startPoint: .leading, endPoint: .trailing)
         public static let canopy = dynamic(0xFF6FB5, 0xFF91C7)
         public static let canopyHi = dynamic(0xFFC2E2, 0xFFC2E2)
         public static let canopyDeep = dynamic(0xA72C6D, 0xFF6FB5)
