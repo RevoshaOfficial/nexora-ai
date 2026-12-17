@@ -62,9 +62,12 @@ echo Starting the Freefall brain in its own window...
 rem --only-named-hosted: a key in the environment alone never picks a hosted
 rem safety checker or speech-to-text (as the client's own brain start).
 start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted
+rem 3 while waiting: another Freefall's brain got the port first (Freefall
+rem opened twice at once), so the one started here cannot: say so now.
 for /l %%i in (1,1,60) do (
   timeout /t 1 /nobreak >nul
   "%CLIENT%" --fake >nul 2>&1 && goto ready
+  if errorlevel 3 if not errorlevel 4 goto other_freefall
 )
 echo The brain did not answer within a minute. Open the "Freefall brain"
 echo window on the taskbar to see why.

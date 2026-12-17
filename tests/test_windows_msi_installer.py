@@ -405,6 +405,12 @@ def test_the_launcher_stops_when_something_else_holds_the_brain_port(tmp_path):
     assert code == 0 and probes == 3 and started and "port 8765, the brain's port" not in out, out
     code, out, probes, started = run([], 1, port)
     assert code == 1 and probes == 61 and started and "within a minute" in out, out
+    # Freefall opened twice at once: the port was still free at the check, then
+    # the other launcher's brain got it first and answers 3 while this one waits.
+    # Say so at once, not after 61 probes that point at a brain that could not start.
+    code, out, probes, started = run([1, 1], 3, port)
+    assert code == 1 and probes == 3 and started and "Freefall is already running" in out, out
+    assert "within a minute" not in out and "Freefall is ready" not in out and "TASK-PROMPT" not in out, out
 
 
 def test_ci_and_release_install_check_and_remove_the_msi():
