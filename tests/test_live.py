@@ -174,6 +174,27 @@ def test_gemini_utterances_never_run_together():
     assert finals == ["two", "four"]
 
 
+def _live_captions(events):
+    """(text, final) of each user caption LiveAgent sends the app for these backend events."""
+
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""), ws=AsyncMock())
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        try:
+            for ev in events:
+                if ev.kind in ("transcript_in", "turn_complete"):
+                    await agent._on_event(ev)
+        finally:
+            await s.close()
+        return [json.loads(c.args[0]) for c in s.ws.send.await_args_list]
+
+    return [
+        (e["data"]["text"], e["data"]["final"])
+        for e in asyncio.run(run())
+        if e["type"] == "live.transcript" and e["data"]["role"] == "user"
+    ]
+
+
 def test_live_agent_shows_the_whole_gemini_caption():
     """The last caption the Mac overlay shows keeps the first word (#1807)."""
     said = _gemini_events(
@@ -182,20 +203,21 @@ def test_live_agent_shows_the_whole_gemini_caption():
             {"serverContent": {"inputTranscription": {"text": " world", "finished": True}}},
         ]
     )
+    assert _live_captions(said) == [("hello", False), ("hello world", True)]
 
-    async def run():
-        s = Session(Config(provider="fake:scripted", decider="local", grounder=""), ws=AsyncMock())
-        agent = LiveAgent(s, FakeLiveBackend(), None, None)
-        try:
-            for ev in said:
-                if ev.kind == "transcript_in":
-                    await agent._on_event(ev)
-        finally:
-            await s.close()
-        return [json.loads(c.args[0]) for c in s.ws.send.await_args_list]
 
-    captions = [(e["data"]["text"], e["data"]["final"]) for e in asyncio.run(run()) if e["type"] == "live.transcript"]
-    assert captions == [("hello", False), ("hello world", True)]
+def test_a_new_utterance_never_shows_the_last_ones_words():
+    """A final caption ends the utterance: the next partial starts a new caption,
+    even when no ACTIVITY_START comes in between."""
+    said = _gemini_events(
+        [
+            {"serverContent": {"inputTranscription": {"text": "上句。", "finished": True}}},
+            {"serverContent": {"turnComplete": True}},
+            {"serverContent": {"inputTranscription": {"text": "下"}}},
+            {"serverContent": {"inputTranscription": {"text": "句。", "finished": True}}},
+        ]
+    )
+    assert _live_captions(said) == [("上句。", True), ("下", False), ("下句。", True)]
 
 
 @pytest.mark.parametrize("backend", [GeminiLiveBackend, OpenAIRealtimeBackend])
