@@ -58,6 +58,6 @@ In **Settings → Voice**, choose “Yo Chat” or “Hey Chat”, change the fo
 
 ## Built on Freefall
 
-Yo Chat is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and the Freefall contributors. The original [Freefall guide](FREEFALL.md) covers the upstream app, command grammar and safety controls.
+Yo Chat is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and the Freefall contributors. The original [Freefall guide](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee/README.md) covers the upstream app, command grammar and safety controls.
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
