@@ -21,6 +21,8 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     exe = root / "clients/target/release/freefall-windows.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"fixture")
+    app = root / "clients/target/release/Freefall.exe"
+    app.write_bytes(b"app fixture")
     stage = script.parent / "out/stage"
     stage.mkdir(parents=True)
     stale = stage / "stale.txt"
@@ -32,6 +34,9 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
         $global:LASTEXITCODE = 0
         $exe = Join-Path $env:CHECKOUT 'clients\target\release\freefall-windows.exe'
         @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
+            ConvertTo-Json -Compress
+        $app = Join-Path $env:CHECKOUT 'clients\target\release\Freefall.exe'
+        @{ reason = 'compiler-artifact'; target = @{ name = 'Freefall' }; executable = $app } |
             ConvertTo-Json -Compress
     }
     function Invoke-WebRequest { throw 'stopped before download' }
@@ -53,3 +58,4 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     )
     assert not stale.exists()
     assert (stage / "bin" / exe.name).read_bytes() == b"fixture"
+    assert (stage / "Freefall.exe").read_bytes() == b"app fixture"

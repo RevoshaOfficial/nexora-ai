@@ -152,7 +152,7 @@ function Get-InstalledBrain {
 
 function Get-ConsoleWindow {
   @("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS") | ForEach-Object {
-    $h = [FreefallCheck.Win]::FindWindowW($_, $null)
+    $h = [FreefallCheck.Win]::FindWindowW($_, [NullString]::Value)
     if ($h -ne [IntPtr]::Zero -and [FreefallCheck.Win]::IsWindowVisible($h)) { $_ }
   }
 }
@@ -178,7 +178,7 @@ function Test-InstalledApp {
     for ($i = 0; $i -lt 60; $i++) {
       Start-Sleep -Milliseconds 500
       if ($App.HasExited) { throw "the installed Freefall.exe exited with $($App.ExitCode)" }
-      $Hwnd = [FreefallCheck.Win]::FindWindowW("Freefall.App.Window", $null)
+      $Hwnd = [FreefallCheck.Win]::FindWindowW("Freefall.App.Window", [NullString]::Value)
       if ($Hwnd -ne [IntPtr]::Zero -and [FreefallCheck.Win]::IsWindowVisible($Hwnd)) { break }
     }
     if ($Hwnd -eq [IntPtr]::Zero -or -not [FreefallCheck.Win]::IsWindowVisible($Hwnd)) {

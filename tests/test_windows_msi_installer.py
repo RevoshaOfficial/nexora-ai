@@ -43,13 +43,14 @@ def test_the_package_keeps_its_identity():
     assert upgrade.get("AllowSameVersionUpgrades") == "yes"
 
 
-def test_a_start_menu_entry_runs_the_launcher():
+def test_a_start_menu_entry_runs_the_app():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
     (link,) = comp.findall(f"{W}Shortcut")
-    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
+    # Freefall.exe, the windowed app; freefall.cmd stays for the console.
+    assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]Freefall.exe"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
@@ -157,13 +158,18 @@ def test_the_build_pins_the_ui_extension_and_passes_the_license():
     assert "{\\rtf1\\ansi" in SCRIPT and ".Replace('{', '\\{').Replace('}', '\\}')" in SCRIPT
 
 
-def test_no_new_program_ships_for_the_start_menu():
-    # The only program the build copies in is the client; cmd.exe runs the launchers.
-    # It is the binary cargo reported for the -Arch target (--target and
+def test_the_build_ships_the_client_and_the_app_it_built():
+    # The programs the build copies in: the client (on PATH) and the app (in
+    # the install folder, beside brain\); cmd.exe runs the launchers. Each is
+    # the binary cargo reported for the -Arch target (--target and
     # CARGO_TARGET_DIR both move it), staged under its usual name.
     copied = re.findall(r"Copy-Item[^\n]*\.exe[^\n]*", SCRIPT)
-    assert copied == ['Copy-Item -LiteralPath $ClientExe -Destination (Join-Path $Stage "bin\\freefall-windows.exe")']
+    assert copied == [
+        'Copy-Item -LiteralPath $ClientExe -Destination (Join-Path $Stage "bin\\freefall-windows.exe")',
+        'Copy-Item -LiteralPath $AppExe -Destination (Join-Path $Stage "Freefall.exe")',
+    ]
     assert '$Msg.reason -eq "compiler-artifact" -and $Msg.target.name -eq "freefall-windows"' in SCRIPT
+    assert '$Msg.reason -eq "compiler-artifact" -and $Msg.target.name -eq "Freefall"' in SCRIPT
     assert "--target $T.Rust --message-format=json-render-diagnostics" in SCRIPT
     assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
