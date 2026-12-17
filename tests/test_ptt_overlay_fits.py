@@ -80,7 +80,7 @@ def test_no_local_whisper_server_fits_and_logs_the_detail(offline, monkeypatch, 
     port = _closed_port()
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", f"http://127.0.0.1:{port}/v1")
     err, last_error = _listen(Config(stt="whisper-local", provider="fake:scripted", decider="local"), monkeypatch)
-    assert err == {"code": "audio", "message": "No local Whisper server. See Settings."}
+    assert err == {"code": "audio", "message": "No local Whisper server. See Settings.", "speech_fallback": True}
     assert len(err["message"]) <= LIMIT
     # The detail is in brain.log (stderr) and last_error, not in the overlay.
     log = capsys.readouterr().err
@@ -207,8 +207,8 @@ def test_no_speech_empty_busy_and_too_long_fit(monkeypatch):
     assert len("Still transcribing, try again") <= LIMIT  # audio_busy (test_issue264_ptt)
 
 
-@pytest.mark.parametrize("early_result", [False, True], ids=["at-release", "during-pause"])
-def test_incomplete_spoken_open_asks_for_destination_and_accepts_next_request(early_result):
+@pytest.mark.parametrize("source", ["at-release", "during-pause", "on-device"])
+def test_incomplete_spoken_open_asks_for_destination_and_accepts_next_request(source):
     from unittest.mock import AsyncMock
 
     async def run():
@@ -216,10 +216,14 @@ def test_incomplete_spoken_open_asks_for_destination_and_accepts_next_request(ea
         s.start = AsyncMock()
         s.emit = AsyncMock()
         try:
-            early = AsyncMock() if early_result else None
-            if early:
+            if source == "on-device":
+                await s.heard("Open an…")
+            elif source == "during-pause":
+                early = AsyncMock()
                 early.take.return_value = "Open!"
-            await s.listen(VOICED, early)
+                await s.listen(VOICED, early)
+            else:
+                await s.listen(VOICED)
             s.start.assert_not_awaited()
             s.emit.assert_awaited_once_with("error", code="audio", message="What would you like to open?")
             s.cfg.stt = "fake:Open Calculator"
