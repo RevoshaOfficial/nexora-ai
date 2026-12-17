@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -192,3 +193,99 @@ def test_no_interference_with_failures_dry_runs_or_untargeted_typing():
     assert wire_result(RECEIPT, error="type_unverified") == "type_unverified"
     assert wire_result(RECEIPT, mode="dry-run") is None
     assert wire_result(RECEIPT, line='type "kite"') is None
+
+
+@pytest.mark.parametrize("field", ["draft", "notes", "declined"])
+@pytest.mark.parametrize("via", ["ax-insert", "ax-value"])
+def test_focus_retry_checks_the_first_table_even_if_a_new_one_arrived(field, via):
+    async def run():
+        s = await session()
+        sent, confirmations = [], []
+
+        async def request(key, kind, timeout, **data):
+            if kind == "confirm.request":
+                confirmations.append(key)
+                return False
+            (item,) = data["cmds"]
+            sent.append(item)
+            if item.get("ax_only"):
+                # A later frame can change the table before the slow check.
+                s.elements.receive(table(DRAFT, NOTES, dict(NOTES, n=3, id="other"), name="t2", seq=2))
+                return dict(ok=False, error="ax_focus_failed")
+            return dict(ok=True, observed=dict(id=field, role="AXTextField", via=via))
+
+        s.request = request
+        brain = s.brain(model=FakeProvider(script=[f'{TYPE}\npress right\ndone "typed"\n']), planning=True)
+        brain.gate.decider = brain.decider = FakeDecider({"risk": 4 if field == "declined" else 0, "step_done": 1})
+        task = s.tasks.add("Fill in Draft", activate=True)
+        try:
+            await s.plan(brain, task)
+            attempts = [item for item in sent if item["line"] == TYPE]
+            assert brain.executor._type_retry is None
+            if field == "declined":
+                assert len(confirmations) == 1 and len(sent) == len(attempts) == 1 and not s.acted
+                return
+            assert [item.get("ax_only") for item in attempts] == [True, None]
+            assert all(item["element"] == {"table": "t1", "n": 1} for item in attempts)
+            if field == "notes":
+                assert len(sent) == 2 and not s.acted
+                assert brain.timings[0].extra["error"] == "type_target_mismatch"
+            else:
+                assert s.acted and not brain.timings[0].extra.get("error")
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("fast", "error", "expected"),
+    [
+        (True, "ax_focus_failed", "type_target_mismatch"),
+        (True, "ax_focus_failed: refused", "type_target_mismatch"),
+        (False, "ax_focus_failed", None),
+        (True, "other refusal", None),
+        (True, None, None),
+    ],
+)
+def test_only_a_refused_ax_attempt_keeps_evidence_for_one_retry(fast, error, expected):
+    async def run():
+        s = await session()
+        s.cmd_id = "c_000000000001"
+        sink = WireSink(s)
+        frame = s.ring.newest()
+        cmd = parse_line(TYPE, elements=s.elements.latest)
+        try:
+            failure = dict(ok=False, error=error) if error else None
+            s.request = AsyncMock(return_value=failure)
+            attempt = replace(cmd, args={**cmd.args, "ax_only": fast})
+            assert (await sink.execute(attempt, frame)).error == (error or "no acknowledgement")
+            s.elements.receive(table(DRAFT, NOTES, name="t2", seq=2))
+            s.cmd_id = "c_000000000002"
+            s.request.return_value = dict(ok=True, observed=RECEIPT)
+            assert (await sink.execute(cmd, frame)).error == expected
+            assert (await sink.execute(cmd, frame)).error is None
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_reused_table_number_cannot_carry_evidence_to_a_different_field():
+    async def run():
+        s = await session()
+        s.cmd_id = "c_000000000001"
+        sink = WireSink(s)
+        frame = s.ring.newest()
+        cmd = parse_line(TYPE, elements=s.elements.latest)
+        try:
+            s.request = AsyncMock(return_value=dict(ok=False, error="ax_focus_failed"))
+            await sink.execute(replace(cmd, args={**cmd.args, "ax_only": True}), frame)
+            s.elements.receive(table(dict(NOTES, n=1), dict(DRAFT, n=2), seq=2))
+            new_cmd = parse_line(TYPE, elements=s.elements.latest)
+            s.request.return_value = dict(ok=True, observed=dict(RECEIPT, id="draft"))
+            assert (await sink.execute(new_cmd, frame)).error == "type_target_mismatch"
+        finally:
+            await s.close()
+
+    asyncio.run(run())
