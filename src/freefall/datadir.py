@@ -66,8 +66,10 @@ def _privacy(folder: Path) -> tuple[str, str]:
     """("private" | "shared" | "missing", one line of why)."""
     try:
         info = folder.stat()
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return "missing", "not created yet"
+    except OSError as exc:  # not necessarily missing: access refused, a drive not ready
+        return "unknown", f"cannot be read ({exc.strerror or type(exc).__name__})"
     if sys.platform == "win32":
         return "private", "your user profile's access rules apply"
     if info.st_uid != os.getuid():
@@ -86,9 +88,15 @@ def _writable(folder: Path) -> str:
     times before Python 3.13.13 and 3.14.4, so a folder that refuses new
     files kept doctor from ever reporting. Only a name already taken is
     tried again; the name is as long as mkstemp's, so a long folder path
-    reads the same."""
-    if not folder.is_dir():
+    reads the same. A folder that cannot be looked at is not called
+    missing: Path.is_dir raises then on Python 3.11 and 3.12."""
+    try:
+        if not stat.S_ISDIR(folder.stat().st_mode):
+            return "missing"
+    except (FileNotFoundError, NotADirectoryError):
         return "missing"
+    except OSError:
+        return "not checked"
     for _ in range(10):
         name = folder / f".doctor-{os.urandom(4).hex()}.tmp"
         try:
