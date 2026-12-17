@@ -101,6 +101,7 @@ Add-Type -Namespace FreefallCheck -Name Win -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
 public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
 [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
@@ -213,7 +214,12 @@ function Test-InstalledApp {
       [void][FreefallCheck.Win]::GetWindowRect($Hwnd, [ref]$r)
       $Bmp = New-Object Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)
       $G = [Drawing.Graphics]::FromImage($Bmp)
-      $G.CopyFromScreen($r.Left, $r.Top, 0, 0, $Bmp.Size)
+      # The window itself, even under another one (a runner's first-run
+      # privacy screen stays on top): PW_RENDERFULLCONTENT draws WebView2 too.
+      $Dc = $G.GetHdc()
+      $Printed = [FreefallCheck.Win]::PrintWindow($Hwnd, $Dc, 2)
+      $G.ReleaseHdc($Dc)
+      if (-not $Printed) { $G.CopyFromScreen($r.Left, $r.Top, 0, 0, $Bmp.Size) }
       $Bmp.Save((Join-Path $Shots "installed-app-$Arch.png"), [Drawing.Imaging.ImageFormat]::Png)
       $G.Dispose(); $Bmp.Dispose()
       Write-Host "installed app: screenshot in $Shots"
