@@ -84,6 +84,10 @@ import Testing
             == ["OpenRouter", "Google", "OpenAI"])
         #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false) == ["Anthropic"])
         #expect(Disclosure.recipients(provider: "DeepSeek", model: "deepseek-flash", liveProvider: nil, openAIKey: false) == ["DeepSeek"])
+        #expect(Disclosure.recipients(provider: "OpenCode Zen", model: "glm-5.3-flash", liveProvider: nil, openAIKey: false)
+            == ["OpenCode"])
+        #expect(Disclosure.recipients(provider: "OpenCode Go", model: "kimi-k3", liveProvider: nil, openAIKey: false)
+            == ["OpenCode"])
         // Local and Demo models keep frames on the Mac.
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false).isEmpty)
         #expect(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: true) == ["OpenAI"])

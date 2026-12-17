@@ -215,31 +215,46 @@ struct OBSegments<V: Hashable>: View {
     let options: [(value: V, title: String)]
     @Binding var selection: V
     var enabled = true
+    /// Wrap into this many equal columns instead of one row: a long list
+    /// (every provider) stays readable in a narrow onboarding card.
+    var columns: Int? = nil
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(options.indices, id: \.self) { i in
-                let o = options[i]
-                let on = o.value == selection
-                Button { selection = o.value } label: {
-                    HStack(spacing: 5) {
-                        if on { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).accessibilityHidden(true) }
-                        Text(o.title).font(.system(.callout, weight: on ? .semibold : .regular))
-                    }
-                    .foregroundStyle(on ? OB.actionText : OB.ink)
-                    .padding(.horizontal, 12).frame(minHeight: 30)
-                    .background(Capsule().fill(on ? OB.action : OB.surface))
-                    .overlay(Capsule().stroke(on ? Color.clear : OB.line, lineWidth: 1))
-                    .contentShape(Capsule())
+        Group {
+            if let columns {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: max(1, columns)),
+                          alignment: .leading, spacing: 4) {
+                    ForEach(options.indices, id: \.self) { i in segment(i, fill: true) }
                 }
-                .buttonStyle(.plain)
-                .obControl("\(label): \(o.title)", hint: "Choose \(o.title) for \(label.lowercased())",
-                           value: on ? "Selected" : "Not selected")
-                .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+            } else {
+                HStack(spacing: 4) {
+                    ForEach(options.indices, id: \.self) { i in segment(i, fill: false) }
+                }
             }
         }
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
+    }
+
+    private func segment(_ i: Int, fill: Bool) -> some View {
+        let o = options[i]
+        let on = o.value == selection
+        return Button { selection = o.value } label: {
+            HStack(spacing: 5) {
+                if on { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).accessibilityHidden(true) }
+                Text(o.title).font(.system(.callout, weight: on ? .semibold : .regular)).lineLimit(1)
+            }
+            .foregroundStyle(on ? OB.actionText : OB.ink)
+            .padding(.horizontal, 12).frame(minHeight: 30)
+            .frame(maxWidth: fill ? CGFloat.infinity : nil)
+            .background(Capsule().fill(on ? OB.action : OB.surface))
+            .overlay(Capsule().stroke(on ? Color.clear : OB.line, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .obControl("\(label): \(o.title)", hint: "Choose \(o.title) for \(label.lowercased())",
+                   value: on ? "Selected" : "Not selected")
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 }
 

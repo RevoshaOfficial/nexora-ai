@@ -50,6 +50,12 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        // One Console key for both: OpenCode Zen is pay as you go, OpenCode Go
+        // is a subscription; the vendor chooses the base URL.
+        Provider(name: "OpenCode Zen", vendor: "opencode", keyAccount: "OPENCODE_API_KEY",
+                 defaultModel: "glm-5.3-flash", keyHint: "opencode.ai/console: a Console API key"),
+        Provider(name: "OpenCode Go", vendor: "opencode-go", keyAccount: "OPENCODE_API_KEY",
+                 defaultModel: "glm-5.3-flash", keyHint: "opencode.ai/console: your Go plan's API key"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -58,8 +64,13 @@ public enum BrainLaunch {
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
 
-    /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    /// Every Keychain account the app can store (Settings > Models > API keys),
+    /// once each: several providers can share one key (OpenCode Zen and Go).
+    public static var keyAccounts: [String] {
+        var out: [String] = []
+        for account in providers.compactMap(\.keyAccount) where !out.contains(account) { out.append(account) }
+        return out
+    }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the

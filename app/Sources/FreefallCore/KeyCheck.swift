@@ -57,6 +57,12 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        // OpenCode Console: the Models API reads with a models-scoped key;
+        // Go's usage endpoint answers only to a key the subscription covers.
+        case "OpenCode Zen":
+            return Route(vendor: "opencode", base: "https://opencode.ai/console/api/v1", path: "/models", headers: bearer)
+        case "OpenCode Go":
+            return Route(vendor: "opencode-go", base: "https://opencode.ai/inference/go/v1", path: "/usage", headers: bearer)
         default: return nil
         }
     }

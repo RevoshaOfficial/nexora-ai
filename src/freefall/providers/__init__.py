@@ -25,6 +25,10 @@ VENDORS: dict[str, str] = {
     "gemini-computer-use": "gemini_computer_use",
     "openrouter": "openrouter",
     "deepseek": "deepseek",
+    # OpenCode Zen (Console, pay as you go) and OpenCode Go (subscription) both
+    # speak OpenAI-compatible Chat Completions.
+    "opencode": "openai_compatible",
+    "opencode-go": "openai_compatible",
     "vercel": "vercel",
     "openai-compatible": "openai_compatible",
     "ollama": "openai_compatible",
