@@ -62,6 +62,15 @@ def test_match_ax_targets_and_ordinals():
     assert get("send button") is None
 
 
+@pytest.mark.parametrize(("number", "word"), [(7, "seventh"), (8, "eighth"), (9, "ninth"), (10, "tenth")])
+def test_match_ax_numeric_ordinals_follow_reading_order(number, word):
+    rows = [dict(role="AXLink", title=f"Result {i}", y=20 * i) for i in range(10, 0, -1)]
+    match = match_ax(f"{number}th result", rows)
+    assert match is not None and match[0]["title"] == f"Result {number}"
+    assert match == match_ax(f"{word} result", rows)
+    assert match_ax(f"{number}th result", FIXTURE) is None
+
+
 def test_voiced_and_resample():
     assert voiced(tone(0.04)) and not voiced(silence(0.04))
     out = resample_pcm16(tone(0.1), 24000, 16000)
