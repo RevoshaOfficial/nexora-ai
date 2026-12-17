@@ -14,6 +14,7 @@ final class SpeechModels: ObservableObject {
     @Published private(set) var removing: String?  // the model being removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
     private var process: Process?
+    private let processQueue = DispatchQueue(label: "ai.freefall.speech-model.process")
     /// The brain's command line for `speech-model ...`; a fake tool in tests.
     var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
         let c = try BrainProcess.tool($0)
@@ -66,7 +67,11 @@ final class SpeechModels: ObservableObject {
     }
 
     func cancel() {
-        process?.terminate()
+        if let p = process {
+            // Launch may still be queued. Order cancellation after it and
+            // before the next launch, without waiting on the UI thread.
+            processQueue.async { if p.isRunning { p.terminate() } }
+        }
         process = nil
         removing = nil
         flow.cancel()
@@ -90,9 +95,16 @@ final class SpeechModels: ObservableObject {
         func onMain(_ f: @escaping () -> Void) {
             DispatchQueue.main.async { [weak self] in if self?.process === p { f() } }
         }
-        DispatchQueue.global().async {
-            var ok = false
-            if (try? p.run()) != nil {
+        func finish(_ ok: Bool) {
+            onMain { [weak self] in
+                self?.process = nil
+                end(ok)
+            }
+        }
+        processQueue.async {
+            do { try p.run() } catch { finish(false); return }
+            // Keep the launch queue free to handle Cancel while stdout is quiet.
+            DispatchQueue.global().async {
                 var buffer = Data()
                 while case let d = out.fileHandleForReading.availableData, !d.isEmpty {
                     buffer.append(d)
@@ -103,11 +115,7 @@ final class SpeechModels: ObservableObject {
                     }
                 }
                 p.waitUntilExit()
-                ok = p.terminationStatus == 0
-            }
-            onMain { [weak self] in
-                self?.process = nil
-                end(ok)
+                finish(p.terminationStatus == 0)
             }
         }
     }
