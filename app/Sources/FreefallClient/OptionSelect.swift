@@ -31,32 +31,85 @@ extension Executor {
         }
     }
 
-    /// A combo box can list its options: match one and set the value. Without
-    /// a list the literal text is written (the control may accept free text).
+    /// A combo box whose value can be set: match a listed option (or write the
+    /// literal text of an editable box) and read it back. A non-editable combo
+    /// box (and one that refuses the write) opens its list and confirms a row
+    /// instead.
     private func selectCombo(_ wanted: String, node: AXNode, center: CGPoint?, started: Double,
                              fail: (String, String?) -> ExecOutcome) -> ExecOutcome {
-        let listed = Self.comboItems(node)
-        var value = wanted
-        if !listed.isEmpty {
-            guard let i = OptionMatch.best(wanted, listed) else {
-                return fail("select_ambiguous: no single option matches \(wanted.debugDescription)",
-                            "options: " + listed.prefix(40).joined(separator: ", "))
+        if node.isSettable(kAXValueAttribute) {
+            let listed = Self.comboItems(node)
+            var value = wanted
+            if !listed.isEmpty {
+                guard let i = OptionMatch.best(wanted, listed) else {
+                    return fail("select_ambiguous: no single option matches \(wanted.debugDescription)",
+                                "options: " + listed.prefix(40).joined(separator: ", "))
+                }
+                value = listed[i]
             }
-            value = listed[i]
+            if node.set(kAXValueAttribute, value as CFString) {
+                _ = node.perform("AXConfirm")
+                usleep(60_000)
+                let now = (node.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if OptionMatch.norm(now) == OptionMatch.norm(value) {
+                    return ExecOutcome(ok: true, via: "ax-value", postedAt: started, observed: node.summary, cursor: center)
+                }
+            }
         }
-        guard node.isSettable(kAXValueAttribute) else {
-            return fail("select_failed: this combo box does not allow setting its value", nil)
+        return selectComboFromList(wanted, node: node, center: center, started: started, fail: fail)
+    }
+
+    /// A non-editable NSComboBox lists its choices only after its arrow button
+    /// is pressed: rows (AXGroup with a text field, or the text element
+    /// itself) inside an AXList. Select the matching row through the list's
+    /// AXSelectedChildren and confirm on the combo box.
+    private func selectComboFromList(_ wanted: String, node: AXNode, center: CGPoint?, started: Double,
+                                     fail: (String, String?) -> ExecOutcome) -> ExecOutcome {
+        var list = Self.comboList(of: node)
+        if list == nil {
+            guard let button = node.children.first(where: { $0.role == "AXButton" }),
+                  button.actions.contains(kAXPressAction), button.perform(kAXPressAction) else {
+                return fail("select_failed: this combo box has no option list", nil)
+            }
+            for _ in 0..<12 {
+                usleep(80_000)
+                if let opened = Self.comboList(of: node) { list = opened; break }
+            }
         }
-        guard node.set(kAXValueAttribute, value as CFString) else {
-            return fail("select_failed: the combo box refused its value", nil)
+        guard let list else { return fail("select_failed: the combo box list did not open", nil) }
+        var items: [(node: AXNode, title: String)] = []
+        for row in list.children {
+            let title = (Self.firstLabel(in: row) ?? row.value ?? row.title)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty { items.append((row, title)) }
+            if items.count >= 200 { break }
+        }
+        guard let pick = OptionMatch.best(wanted, items.map(\.title)) else {
+            Self.closeComboList(node)
+            return fail("select_ambiguous: no single option matches \(wanted.debugDescription)",
+                        "options: " + items.map(\.title).prefix(40).joined(separator: ", "))
+        }
+        let chosen = items[pick]
+        let selection = [chosen.node.element] as CFArray
+        let err = AXUIElementSetAttributeValue(list.element, "AXSelectedChildren" as CFString, selection)
+        guard err == .success else {
+            Self.closeComboList(node)
+            return fail("select_failed: could not select the option \(chosen.title.debugDescription)", nil)
         }
         _ = node.perform("AXConfirm")
-        usleep(60_000)
-        let now = (node.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard OptionMatch.norm(now) == OptionMatch.norm(value) else {
-            return fail("select_failed: wrote \(value.debugDescription) but the value reads \(now.debugDescription)", nil)
+        var now = ""
+        for _ in 0..<12 {
+            usleep(50_000)
+            now = (node.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if OptionMatch.norm(now) == OptionMatch.norm(chosen.title) { break }
         }
-        return ExecOutcome(ok: true, via: "ax-value", postedAt: started, observed: node.summary, cursor: center)
+        if OptionMatch.norm(now) != OptionMatch.norm(chosen.title) {
+            Self.closeComboList(node)
+            return fail("select_failed: chose \(chosen.title.debugDescription) but the value reads \(now.debugDescription)", nil)
+        }
+        var observed = node.summary
+        observed["selected"] = chosen.title
+        return ExecOutcome(ok: true, via: "ax-confirm", postedAt: started, observed: observed, cursor: center)
     }
 
     /// Opens the control's menu, finds the single matching enabled item and
@@ -67,14 +120,21 @@ extension Executor {
         let before = node.value ?? ""
         var menu = Self.openMenu(of: node)
         if menu == nil {
-            let action = node.role != "AXPopUpButton" && node.actions.contains("AXShowMenu")
+            let preferred = node.role != "AXPopUpButton" && node.actions.contains("AXShowMenu")
                 ? "AXShowMenu" : kAXPressAction
-            guard node.actions.contains(action), node.perform(action) else {
-                return fail("select_failed: could not open the menu", nil)
+            // Some controls need the app active before the first press opens
+            // their menu; try the other action once when the first does not.
+            var actions: [String] = [preferred]
+            for a in [kAXPressAction, "AXShowMenu"] where a != preferred && node.actions.contains(a) {
+                actions.append(a)
             }
-            for _ in 0..<12 {
-                usleep(80_000)
-                if let opened = Self.openMenu(of: node) { menu = opened; break }
+            for action in actions where node.actions.contains(action) {
+                guard node.perform(action) else { continue }
+                for _ in 0..<10 {
+                    usleep(60_000)
+                    if let opened = Self.openMenu(of: node) { menu = opened; break }
+                }
+                if menu != nil { break }
             }
         }
         guard let menu else { return fail("select_failed: the menu did not open", nil) }
@@ -96,14 +156,27 @@ extension Executor {
             _ = menu.perform("AXCancel")
             return fail("select_failed: could not press the option \(chosen.title.debugDescription)", nil)
         }
-        usleep(200_000)
+        // A pressed item keeps the menu on screen for a few frames while the
+        // selection applies. Wait for it to close on its own: cancelling it
+        // during that time would throw the choice away.
+        var waited = 0
+        while waited < 700, Self.openMenu(of: node) != nil {
+            usleep(50_000)
+            waited += 50
+        }
         if let still = Self.openMenu(of: node) { _ = still.perform("AXCancel") }
-        let after = (node.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        // A control that exposes a value must now show the chosen option. When
-        // it exposes none (before and after both empty), only a successful
-        // press is known; do not invent a failure for that.
-        if !after.isEmpty, before == after, OptionMatch.norm(after) != OptionMatch.norm(chosen.title) {
-            return fail("select_failed: chose \(chosen.title.debugDescription) but the value still reads \(after.debugDescription)", nil)
+        var after = ""
+        for _ in 0..<12 {
+            after = (node.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if OptionMatch.norm(after) == OptionMatch.norm(chosen.title) { break }
+            if !after.isEmpty && after != before { break }
+            usleep(50_000)
+        }
+        // A control that exposes a value must show the chosen option. When it
+        // exposes none (before and after both empty), only a successful press
+        // is known; do not invent a failure for that.
+        if !after.isEmpty, OptionMatch.norm(after) != OptionMatch.norm(chosen.title) {
+            return fail("select_failed: chose \(chosen.title.debugDescription) but the value reads \(after.debugDescription)", nil)
         }
         var observed = node.summary
         observed["selected"] = chosen.title
@@ -132,6 +205,40 @@ extension Executor {
     static func openMenu(of node: AXNode) -> AXNode? {
         node.children.first { child in
             child.role == "AXMenu" && !(child.frame?.isEmpty ?? true)
+        }
+    }
+
+    /// The open option list of a combo box, wherever it sits under the control.
+    static func comboList(of node: AXNode) -> AXNode? {
+        var stack = node.children
+        while let cur = stack.popLast() {
+            if cur.role == "AXList" { return cur }
+            stack.append(contentsOf: cur.children)
+        }
+        return nil
+    }
+
+    /// The first non-empty text in a combo list row (a row is an AXGroup with
+    /// an AXTextField on AppKit; other apps may put the text directly).
+    static func firstLabel(in node: AXNode) -> String? {
+        var stack = [node]
+        var seen = 0
+        while let cur = stack.popLast(), seen < 200 {
+            seen += 1
+            if ["AXStaticText", "AXTextField", "AXCell"].contains(cur.role) {
+                let label = (cur.value ?? cur.title).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !label.isEmpty { return label }
+            }
+            stack.append(contentsOf: cur.children)
+        }
+        return nil
+    }
+
+    /// Closes an open combo list without choosing (cancel, else collapse).
+    static func closeComboList(_ node: AXNode) {
+        _ = node.perform("AXCancel")
+        if comboList(of: node) != nil {
+            _ = AXUIElementSetAttributeValue(node.element, "AXExpanded" as CFString, kCFBooleanFalse)
         }
     }
 }
