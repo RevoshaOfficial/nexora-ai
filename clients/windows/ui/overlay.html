@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Freefall live session</title>
+  <link rel="stylesheet" href="overlay.css">
+  <script src="overlay.js" defer></script>
+</head>
+<body>
+  <main hidden>
+    <div id="bar">
+      <button id="drop" title="Type a request" aria-label="Type a request" aria-expanded="false" aria-controls="entry">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="orange" x1="22%" x2="69%" y2="100%">
+              <stop stop-color="#ff9762"/><stop offset=".62" stop-color="#ff602c"/><stop offset="1" stop-color="#e0400f"/>
+            </linearGradient>
+            <linearGradient id="shine" x2="0" y2="100%">
+              <stop stop-color="#fff" stop-opacity=".9"/><stop offset="1" stop-color="#fff" stop-opacity=".25"/>
+            </linearGradient>
+          </defs>
+          <path fill="url(#orange)" d="M1 1Q16 4.5 22 6.5A12.5 12.5 0 1 1 6.5 22Q4.5 16 1 1"/>
+          <ellipse fill="url(#shine)" cx="14" cy="14" rx="6.7" ry="4" transform="rotate(-45 14 14)"/>
+        </svg>
+        <span id="status" role="status"></span>
+      </button>
+      <button id="mute" aria-pressed="false" aria-label="Mute microphone" title="Mute microphone">
+        <span id="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5a3 3 0 0 1 6 0v6M9 9v3a3 3 0 0 0 5 2M5 10v2a7 7 0 0 0 12 5M19 13v-3M12 19v3M3 3l18 18"/></svg>
+      </button>
+      <button id="end" title="End session" aria-label="End session">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div id="caption" role="status" aria-live="polite" hidden></div>
+    <form id="entry" hidden>
+      <input id="text" placeholder="Ask Freefall to do something" aria-label="Type a request" autocomplete="off" required>
+      <button title="Send request" aria-label="Send request"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
+    </form>
+    <section id="confirmation" role="alertdialog" aria-labelledby="question" aria-describedby="summary" hidden>
+      <strong id="question">Allow Freefall to continue?</strong>
+      <p id="summary" tabindex="0"></p>
+      <div><button id="deny">Don’t allow</button><button id="allow">Allow</button></div>
+    </section>
+  </main>
+</body>
+</html>

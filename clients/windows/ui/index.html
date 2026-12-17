@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Freefall</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="orange" x1="22%" x2="69%" y2="100%">
+        <stop stop-color="#ff8959"/><stop offset=".62" stop-color="#ff602c"/><stop offset="1" stop-color="#e0400f"/>
+      </linearGradient>
+      <linearGradient id="shine" x2="0" y2="100%">
+        <stop stop-color="#fff" stop-opacity=".85"/><stop offset="1" stop-color="#fff" stop-opacity=".25"/>
+      </linearGradient>
+      <symbol id="drop" viewBox="0 0 32 32">
+        <path fill="url(#orange)" d="M1 1Q16 4.5 22 6.5A12.5 12.5 0 1 1 6.5 22Q4.5 16 1 1"/>
+        <ellipse fill="url(#shine)" cx="14" cy="14" rx="6.7" ry="4" transform="rotate(-45 14 14)"/>
+      </symbol>
+      <symbol id="gear" viewBox="0 0 24 24">
+        <path d="M10 2h4l.7 2.8 2.1 1.3 2.8-.8 2 3.4-2.1 2v2.6l2.1 2-2 3.4-2.8-.8-2.1 1.3L14 22h-4l-.7-2.8-2.1-1.3-2.8.8-2-3.4 2.1-2v-2.6l-2.1-2 2-3.4 2.8.8 2.1-1.3Z"/><circle cx="12" cy="12" r="3.6"/>
+      </symbol>
+      <symbol id="mic" viewBox="0 0 24 24">
+        <rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/>
+      </symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+      <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="key" viewBox="0 0 24 24"><circle cx="16" cy="8" r="5"/><path d="m12.5 11.5-10 10M5 19l2 2M8 16l2 2"/></symbol>
+      <symbol id="claude" viewBox="0 0 24 24"><path stroke="#da6943" stroke-width="2.5" d="M12 2v20M2 12h20M7 3l10 18M3 7l18 10M3 17 21 7M7 21 17 3"/></symbol>
+    </defs>
+  </svg>
+  <main id="boot" class="center">
+    <svg class="logo"><use href="#drop"/></svg>
+    <h1 role="status">Starting Freefall…</h1>
+    <div id="error" hidden>
+      <p id="detail"></p>
+      <div class="actions"><button class="primary" data-send="retry">Try again</button><button data-send="openLog">Open log</button></div>
+    </div>
+  </main>
+  <main id="setup" class="center" hidden>
+    <svg class="logo"><use href="#drop"/></svg>
+    <h1>Welcome to Freefall</h1>
+    <p>Choose how Freefall plans your tasks.</p>
+    <button class="primary" data-send="signInClaude"><svg><use href="#claude"/></svg>Sign in with Claude</button>
+    <small>Use your Claude Console account</small>
+    <button id="useKey" aria-expanded="false" aria-controls="keyForm"><svg><use href="#key"/></svg>Use an API key</button>
+    <div id="setupKey"></div>
+    <button class="link" data-send="useDemo">Try the offline demo</button>
+    <p class="privacy">Online providers receive your task and screen context. The offline demo stays on this PC.</p>
+  </main>
+  <main id="panel" hidden>
+    <header>
+      <svg class="logo"><use href="#drop"/></svg><h1>Freefall</h1>
+      <span id="status" role="status"></span>
+      <button id="sessionButton" class="primary">Start session</button>
+      <button class="icon" id="settingsButton" title="Settings" aria-label="Settings"><svg><use href="#gear"/></svg></button>
+    </header>
+    <form id="composer">
+      <span id="voiceHint"><button type="button" id="voice" aria-label="Start session"><svg><use href="#mic"/></svg></button></span>
+      <input id="task" aria-label="Ask Freefall to do something" placeholder="Ask Freefall to do something" autocomplete="off" required>
+      <kbd>Ctrl+Space</kbd>
+      <button class="primary" id="run" aria-label="Run task" title="Run task (Enter)"><svg><use href="#arrow"/></svg></button>
+    </form>
+    <div id="modes" role="group" aria-label="Task mode">
+      <button data-mode="dry-run">Dry-run</button><button data-mode="background">Background</button><button data-mode="drive">Drive</button>
+    </div>
+    <p id="description"></p>
+    <div id="update" hidden><strong></strong><button class="primary" data-send="applyUpdate">Restart to update</button></div>
+    <section id="now" hidden>
+      <h2>Now</h2>
+      <div class="card">
+        <div class="row"><strong id="title"></strong><time id="timer"></time><button id="stop" data-send="stop">Stop</button></div>
+        <div id="steps" role="log" aria-label="Task steps" aria-live="polite" aria-relevant="additions text"></div>
+      </div>
+    </section>
+    <section id="earlier"><h2>Earlier</h2><div id="history"><p id="empty">Nothing yet. Ask Freefall for something above.</p></div></section>
+  </main>
+  <main id="consent" hidden>
+    <header><button class="icon" id="decline" aria-label="Back to Freefall"><svg><use href="#arrow"/></svg></button><h1>Live session</h1></header>
+    <div class="scroll">
+      <svg class="logo"><use href="#drop"/></svg>
+      <h2>Before you start</h2>
+      <p id="sharing"></p>
+      <p>Freefall moves your pointer, clicks and types in your apps. Move the mouse or type to take control.</p>
+      <p>To end the session and stop sharing, click the <strong>×</strong> on the drop or press <strong>Esc twice</strong>.</p>
+      <div id="consentSpeech"></div>
+    </div>
+    <button class="primary" id="agree">Agree and start session</button>
+    <button class="link" id="later">Not now</button>
+  </main>
+  <main id="settings" hidden>
+    <header><button class="icon" id="back" aria-label="Back to Freefall"><svg><use href="#arrow"/></svg></button><h1>Settings</h1></header>
+    <div class="scroll">
+      <h2>Provider in use</h2>
+      <div class="group">
+        <div class="row"><strong id="provider"></strong></div>
+        <div class="row"><svg><use href="#claude"/></svg><span>Claude Console</span><button id="account"></button></div>
+      </div>
+      <h2>API keys</h2>
+      <div id="keys" class="group"></div>
+      <div id="settingsKey"></div>
+      <div id="settingsSpeech"></div>
+      <h2>Freefall <span id="version"></span></h2>
+      <div class="group">
+        <div class="row"><span>Updates</span><button id="checkUpdate">Check for updates</button></div>
+        <div class="row"><span>Diagnostics</span><button data-send="openLog">Open log</button></div>
+      </div>
+      <button id="quit" data-send="quit">Quit Freefall</button>
+    </div>
+  </main>
+  <section id="speech" hidden>
+    <strong id="speechTitle"></strong>
+    <p id="speechDetail"></p>
+    <button data-send="installSpeech" id="install"></button>
+    <progress id="progress" max="1" aria-label="Speech model download"></progress>
+  </section>
+  <form id="keyForm" hidden autocomplete="off">
+    <label>Provider<select id="vendor" required></select></label>
+    <label>API key<input id="secret" type="password" autocomplete="new-password" required></label>
+    <div class="actions"><button type="button" id="cancel">Cancel</button><button class="primary">Save key</button></div>
+  </form>
+  <button id="notice" hidden aria-label="Dismiss notification"><span role="status"></span><svg><use href="#cross"/></svg></button>
+</body>
+</html>

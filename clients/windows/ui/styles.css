@@ -1,0 +1,193 @@
+:root {
+  color-scheme: light;
+  --paper: #fff;
+  --ink: #0f1b2d;
+  --muted: #606976;
+  --line: #e3e6eb;
+  --surface: #f4f5f7;
+  --track: #edeef1;
+  --raised: #fff;
+  --accent: #f2541b;
+  --tint: #ffede4;
+  --red: #ba2445;
+  --focus: #3976bf;
+  --pad: clamp(14px, 4.8vw, 24px);
+  font: 15px/1.4 "Segoe UI Variable", "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #151a22;
+    --ink: #eff4fc;
+    --muted: #afb9c7;
+    --line: #353e4c;
+    --surface: #202731;
+    --track: #242b35;
+    --raised: #394353;
+    --accent: #ff8956;
+    --tint: #482c23;
+    --red: #ff8498;
+    --focus: #83bfff;
+  }
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line) transparent }
+.symbols { position: absolute; width: 0; height: 0 }
+[hidden] { display: none !important }
+body, h1, h2, p { margin: 0 }
+body { overflow: hidden }
+main { height: 100dvh; padding: 0 var(--pad) var(--pad); display: flex; flex-direction: column }
+main > * { flex: none }
+svg { width: 19px; height: 19px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.logo { stroke: none; width: 22px; height: 22px }
+h1 { font-size: 19px; letter-spacing: -.5px; font-weight: 700 }
+h2, p, small, time, kbd, #status { color: var(--muted) }
+h2 { font-size: 13px; font-weight: 550; margin: 12px 0 }
+strong { font-weight: 650 }
+time, kbd { font: 13px/1.4 Consolas, monospace; white-space: nowrap }
+button, select, input { font: inherit; color: inherit; min-width: 0 }
+button, .actions, header, .row, summary, #update { display: flex; align-items: center; gap: 9px }
+button {
+  border: 1px solid var(--line); background: var(--raised); border-radius: 10px;
+  font-size: 14px; font-weight: 600; justify-content: center;
+  padding: 8px 14px; cursor: pointer; flex: none;
+}
+button:hover:enabled, summary:hover { background: var(--track) }
+button:active:enabled { transform: translateY(1px) }
+button:disabled { cursor: default }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px }
+.primary { background: var(--ink); color: var(--paper); border-color: transparent }
+.primary:hover:enabled { background: color-mix(in srgb, var(--ink) 88%, var(--paper)) }
+.icon, .link, #modes button { background: transparent; border: none }
+.icon { width: 32px; height: 32px; padding: 0; color: var(--muted) }
+header { height: 60px; gap: 8px }
+#settingsButton { margin-right: -6px }
+#back, #decline { transform: rotate(180deg); margin-left: -7px }
+#status { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 550 }
+#status::before, #stop::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor }
+#status.Ready::before { background: #23a679 }
+#status.Working::before { background: #ff583b }
+#composer, #modes, #update, .card, .group, #keyForm { background: var(--surface); border-radius: 15px }
+#composer { display: flex; align-items: center; padding: 9px; gap: 10px; border: 1px solid var(--line) }
+#composer:focus-within { border-color: color-mix(in srgb, var(--focus) 60%, var(--line)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 10%, transparent) }
+#voice, #run { border-radius: 50%; width: 36px; height: 36px; padding: 0 }
+#voice { border: 1.5px solid var(--accent); color: var(--accent); background: transparent }
+#voice:hover:enabled { background: var(--tint) }
+#voice:disabled { pointer-events: none }
+#task { border: 0; background: none; flex: 1; outline: none; padding: 0 }
+#task::placeholder { color: var(--muted) }
+kbd { background: var(--raised); border: 1px solid var(--line); padding: 3px 6px; border-radius: 6px; font-size: 12px }
+#task:placeholder-shown ~ #run, #task:not(:placeholder-shown) + kbd { display: none }
+#modes { display: flex; padding: 4px; background: var(--track); border-radius: 13px; margin: 14px 0 }
+#modes button { flex: 1; color: var(--muted); padding: 8px 0; border-radius: 9px; font-size: 15px }
+#modes button[aria-pressed=true] { color: var(--ink); background: var(--raised); box-shadow: 0 1px 4px #10182a19 }
+#description { font-size: 13.5px; padding-bottom: 14px; border-bottom: 1px solid var(--line) }
+#update { font-size: 13px; padding: 10px 12px; margin-top: 10px; overflow-wrap: anywhere }
+#update strong { flex: 1 }
+#update button, .group button { font-size: 13px; padding: 6px 10px; border-radius: 9px }
+#now, .card, #earlier { display: flex; flex-direction: column; min-height: 0 }
+#now { flex: 0 1 auto; min-height: 157px }
+.card { padding: 15px 15px 10px; gap: 10px }
+.row, h2 { flex: none }
+#title, #provider, .row span, summary strong { flex: 1; min-width: 0; overflow-wrap: anywhere }
+#title { max-height: 2.8em; overflow-y: auto }
+#stop { padding: 5px 11px; gap: 6px; border-radius: 20px; font-size: 13px }
+#stop::before { background: #ed3058; border-radius: 3px }
+#stop:hover { color: var(--red) }
+#steps, #history, .scroll, .center { overflow-y: auto; overflow-wrap: anywhere }
+#steps { min-height: 34px }
+.step { display: flex; align-items: flex-start; position: relative; gap: 11px; padding: 7px 0; font-size: 14.5px; animation: appear .18s ease-out }
+.step span { flex: 1; min-width: 0 }
+.step time { margin-top: 1px }
+.step:not(:last-child)::before { content: ""; position: absolute; top: 19px; bottom: -16px; left: 9px; width: 1px; background: color-mix(in srgb, var(--muted) 27%, transparent) }
+.mark { position: relative; flex: none; display: grid; place-items: center; width: 19px; height: 19px; margin-top: 1px; border: 2px solid color-mix(in srgb, var(--muted) 38%, var(--paper)); border-radius: 50%; background: var(--paper); color: var(--muted) }
+.mark svg { width: 13px; height: 13px; stroke-width: 2.7 }
+.done .mark { color: var(--accent); background: var(--tint); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--paper)) }
+.active { font-weight: 650 }
+.active .mark { border-color: var(--accent); animation: pulse 1.8s ease-out infinite }
+.pending, .stopped { color: var(--muted) }
+.failed .mark { border-color: var(--red); color: var(--red) }
+.failed.step, #quit, .remove { color: var(--red) }
+.reply { font-size: 14px; margin: 8px 0; white-space: pre-wrap }
+#earlier { flex: 1 1 auto }
+#now:not([hidden]) + #earlier { flex: 1 1 0; min-height: min(94px, 15vh) }
+#empty { font-size: 14px }
+details { border-bottom: 1px solid var(--line) }
+summary { cursor: pointer; padding: 8px 4px; font-size: 14px; list-style: none; border-radius: 6px }
+summary strong { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+details[open] strong { white-space: normal }
+summary > svg { color: var(--muted); width: 15px }
+details[open] summary > svg { transform: rotate(90deg) }
+details > div { padding: 8px 12px; background: var(--surface); border-radius: 12px; margin: 4px 0 12px }
+.center { align-items: center; text-align: center; padding: 24px 8% }
+.center::before, .center::after { content: ""; flex: 1 }
+.center .logo { width: 48px; height: 48px; margin-bottom: 16px }
+.center h1 { font-size: 24px; letter-spacing: -.8px }
+#boot h1 { font-size: 21px }
+#error p { margin: 12px 0 24px; white-space: pre-wrap }
+.actions { justify-content: center }
+#setup p { margin: 6px 0 26px }
+#setup > button, #setupKey { width: 100% }
+#setup > button { padding: 12px; border-radius: 13px; font-size: 15px }
+#setup small { margin: 8px 0 18px }
+#setup .link { margin-top: 6px }
+#setup .privacy { font-size: 13px; line-height: 1.55; margin: 20px 0 0; padding-top: 18px; border-top: 1px solid var(--line); text-wrap: balance }
+#keyForm { display: grid; gap: 12px; padding: 14px; margin-top: 10px; text-align: left }
+#keyForm label { font-size: 13px; font-weight: 600; min-width: 0 }
+#keyForm input, select { width: 100%; padding: 8px; margin-top: 4px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; font-size: 14px; font-weight: 400 }
+#keyForm button { flex: 1 }
+.scroll { flex: 1; padding: 2px 3px 6px; margin: 0 -3px }
+.scroll h2 { margin: 16px 0 8px }
+.scroll h2:first-child { margin-top: 0 }
+.group { padding: 0 13px; font-size: 14px }
+.group .row { padding: 10px 0 }
+.group .row + .row { border-top: 1px solid var(--line) }
+.group small { display: block; font-size: 12px; font-weight: normal }
+#quit { width: 100%; margin-top: 18px }
+#notice { position: fixed; bottom: 14px; left: var(--pad); right: var(--pad); background: var(--ink); color: var(--paper); box-shadow: 0 4px 22px #0002; text-align: left; justify-content: space-between; overflow-wrap: anywhere; max-height: 35vh; overflow: auto }
+#notice.error { background: #a42137; color: white }
+@keyframes appear { from { opacity: .25; transform: translateY(3px) } }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 #f2541b50 } 75%,100% { box-shadow: 0 0 0 5px #f2541b00 } }
+@media (max-width: 390px) {
+  #composer { gap: 6px; padding: 7px }
+  #task, #modes button { font-size: 14px }
+  kbd { font-size: 11px; padding: 3px }
+  #description { font-size: 12.5px }
+  .card { padding: 12px }
+}
+@media (max-height: 590px) {
+  header { height: 50px }
+  #modes { margin: 10px 0 }
+  #description { padding-bottom: 10px }
+  h2 { margin: 8px 0 }
+}
+@media (max-height: 500px) {
+  #panel { overflow-y: auto }
+  #earlier { min-height: 90px }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important }
+}
+
+#sessionButton { padding: 7px 12px; font-size: 13px; border-radius: 18px; margin-left: 4px }
+#consent .logo { width: 36px; height: 36px; margin-top: 5px }
+#consent h2 { font-size: 22px; color: var(--ink); margin: 6px 0 10px; letter-spacing: -.6px; font-weight: 700 }
+#consent p { line-height: 1.48; margin-bottom: 13px }
+#consent strong { color: var(--ink) }
+#agree { padding: 12px; margin-top: 12px }
+#later { margin-top: 4px }
+#speech { margin-top: 15px; background: var(--surface); border-radius: 14px; padding: 14px; font-size: 14px }
+#speech p { margin: 4px 0 0 }
+#speech button { margin-top: 10px; font-size: 13px; padding: 6px 12px }
+#progress { display: block; width: 100%; margin-top: 10px; height: 8px; accent-color: var(--accent) }
+@media (max-width: 390px) {
+  #sessionButton { margin: 0; padding: 7px 10px }
+  #panel header { gap: 6px }
+  #consent { font-size: 14px }
+}
+@media (max-height: 590px) {
+  #consent .logo { display: none }
+  #consent p { margin-bottom: 10px }
+  #consent h2 { margin-top: 0 }
+}

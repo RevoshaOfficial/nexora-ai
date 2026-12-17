@@ -1,0 +1,65 @@
+:root {
+  --ink: #0f1b2d;
+  --surface: #fff;
+  --edge: #101d3326;
+  --level: 0;
+  font: 15px/1.4 "Segoe UI Variable", "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: transparent;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; overflow: hidden; height: 100dvh }
+body.light { background: linear-gradient(120deg,#faf9f7,#dae7fa) }
+body.dark { background: linear-gradient(120deg,#17243c,#080f1c) }
+main { display: flex; flex-direction: column; align-items: center; padding: 12px; gap: 10px }
+main > * {
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  box-shadow: 0 2px 5px #03112518, 0 7px 20px #03112526;
+  max-width: 100%;
+}
+button, input { font: inherit; color: inherit; border: 0; background: transparent }
+button {
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  font-weight: 600; border-radius: 24px; padding: 0; height: 34px; min-width: 34px;
+}
+button:hover { background: #0f1b2d0d }
+:focus-visible { outline: 2px solid #639eff; outline-offset: 1px }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+#bar { display: flex; align-items: center; gap: 3px; border-radius: 40px; color: white; background: var(--ink); border-color: #ffffff40; padding: 5px 7px }
+#bar button:hover { background: #ffffff18 }
+#drop { gap: 10px; font-size: 14px; padding: 0 7px 0 4px }
+#drop svg { width: 26px; height: 26px; stroke: none; transform: scale(calc(1 + var(--level) * .13)); transition: transform .09s; filter: drop-shadow(0 1px 4px #ff5b2245) }
+#end { color: #e2e8f3; background: #ffffff12; min-width: 30px; height: 30px; margin-left: 3px }
+#end:hover { background: #bc2940 !important; color: white }
+#meter { display: flex; align-items: center; gap: 2px; height: 22px }
+#meter i { width: 3px; height: calc(4px + 6px * var(--level)); background: #ff895b; border-radius: 5px; transition: height .09s }
+#meter i:nth-child(even) { height: calc(7px + 10px * var(--level)) }
+#meter i:nth-child(3) { height: calc(10px + 13px * var(--level)) }
+#mute[aria-pressed=false] svg, #mute[aria-pressed=true] #meter { display: none }
+[data-status=working] #drop svg, [data-status=thinking] #drop svg { animation: breathe 1.3s ease-in-out infinite alternate }
+[data-status=paused] #meter i { background: #a7b4c7 }
+[data-status=error] #status { color: #ffadab }
+#caption {
+  padding: 8px 17px; max-width: min(405px,100%); border-radius: 20px;
+  overflow-wrap: anywhere; text-align: center; font-weight: 500;
+  max-height: calc(100dvh - 90px); overflow-y: auto; scrollbar-width: thin;
+}
+#caption.heard { background: #1c293e; color: #fff; border-color: #ffffff40 }
+#caption.error { color: #9d1833 }
+#entry { width: 352px; display: flex; padding: 6px 7px 6px 17px; border-radius: 24px; gap: 8px }
+#text { flex: 1; min-width: 0; padding: 0; outline: 0 }
+#text::placeholder { color: #626c7b }
+#entry:focus-within { border-color: #789bd8 }
+#entry button, #allow { background: var(--ink); color: white }
+#entry button:hover, #allow:hover { background: #273853 }
+#confirmation { border-radius: 18px; padding: 15px 17px; width: 356px }
+#summary { font-size: 14px; margin: 6px 0 14px; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 20px; max-height: min(60px, 100dvh - 192px); overflow-y: auto; scrollbar-width: thin; color: #445063 }
+#confirmation div { display: flex; gap: 9px }
+#confirmation button { flex: 1; border: 1px solid var(--edge); font-size: 14px; border-radius: 10px }
+@keyframes breathe { to { transform: scale(1.1); filter: drop-shadow(0 1px 6px #ff5b2290) } }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important }
+  #drop svg { transform: none }
+}
