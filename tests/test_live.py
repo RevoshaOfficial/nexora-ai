@@ -163,15 +163,27 @@ def test_gemini_final_transcript_with_no_text_closes_the_utterance():
 
 def test_gemini_utterances_never_run_together():
     said = [
-        {"serverContent": {"inputTranscription": {"text": "one"}}},
-        {"serverContent": {"turnComplete": True}},
-        {"serverContent": {"inputTranscription": {"text": "two", "finished": True}}},
-        {"serverContent": {"inputTranscription": {"text": "three"}}},
+        {"serverContent": {"inputTranscription": {"text": "one", "finished": True}}},
+        {"serverContent": {"inputTranscription": {"text": "two"}}},
         {"voiceActivity": {"type": "ACTIVITY_START"}},
-        {"serverContent": {"inputTranscription": {"text": "four", "finished": True}}},
+        {"serverContent": {"inputTranscription": {"text": "three", "finished": True}}},
     ]
     finals = [text for text, final in _heard(said) if final]
-    assert finals == ["two", "four"]
+    assert finals == ["one", "three"]
+
+
+def test_gemini_words_sent_before_turn_complete_stay_in_the_caption():
+    # Input transcription has no guaranteed ordering with the other server
+    # messages (Live API reference): talking over the model, the first words
+    # can arrive before the interrupted turn's turnComplete.
+    said = [
+        {"serverContent": {"interrupted": True}},
+        {"serverContent": {"inputTranscription": {"text": "wait,"}}},
+        {"serverContent": {"turnComplete": True}},
+        {"serverContent": {"inputTranscription": {"text": " stop", "finished": True}}},
+    ]
+    finals = [text for text, final in _heard(said) if final]
+    assert finals == ["wait, stop"]
 
 
 def _live_captions(events):

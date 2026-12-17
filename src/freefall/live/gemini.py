@@ -127,7 +127,11 @@ class GeminiLiveBackend:
         # Gemini sends the user's words in pieces, and `finished` marks the last
         # piece, not the whole utterance. LiveEvent's final transcript is the
         # whole utterance (as OpenAI Realtime sends it), so the pieces are kept
-        # here until the last one arrives (#1807).
+        # here until the last one arrives (#1807). Only `finished` and
+        # ACTIVITY_START end them, never turnComplete: input transcription has
+        # no guaranteed ordering with the other server messages, so talking
+        # over the model, the first words can come before the turnComplete
+        # of the turn they interrupt.
         heard = ""
         while True:
             try:
@@ -189,7 +193,6 @@ class GeminiLiveBackend:
                 if isinstance(out, dict) and out.get("text") and not interrupted:
                     yield LiveEvent("transcript_out", text=out["text"])
                 if sc.get("turnComplete") and sc.get("interactionStatus") != "IN_PROGRESS":
-                    heard = ""
                     yield LiveEvent("turn_complete")
             meta = msg.get("usageMetadata")
             if isinstance(meta, dict):
