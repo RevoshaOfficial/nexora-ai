@@ -41,6 +41,8 @@ def aliases(stem):
     if variant and full.endswith(variant[0]):
         base = base.removesuffix(" " + variant[0])
     names = [(full, 3), (base, 1 if variant else 2 if full.endswith(" full") else 3)]
+    if full.endswith(" lyrics"):
+        names.append((full.removesuffix(" lyrics"), 3))
     if variant:
         names.append((base + " " + variant[0], 3))
     for part in re.findall(r"\(([^()]+)\)", raw):

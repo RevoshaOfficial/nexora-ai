@@ -35,6 +35,8 @@ def router(monkeypatch, tmp_path):
         ("Chat, open Gmail", "https://mail.google.com/mail/u/0/"),
         ("Chat, open G mail", "https://mail.google.com/mail/u/0/"),
         ("Open Safari", "Safari"),
+        ("Pull up Downloads", "Downloads"),
+        ("Bring up Documents", "Documents"),
         ("Chat, open the browser", "Firefox"),
         ("Chat open Claude", "Claude"),
         ("open-clawed.", "Claude"),
@@ -1174,6 +1176,8 @@ def test_qwen_bounded_plan(router, monkeypatch, actions, accepted):
         assert route == "Local" and instant.plan(intent, 800, 600, None) == ["press control+tab", "press cmd+="]
         router.acknowledge(text, intent, True)
         assert asyncio.run(router.route(text, contextual=True, app="Firefox"))[0] == intent
+        assert asyncio.run(router.route(text, contextual=True, app="Firefox", local_ready=False))[0] == intent
+        assert asyncio.run(router.route(text, contextual=True, app="Safari", local_ready=False))[0] is None
         assert post.await_count == 1
     else:
         assert route == "Spark" and not intent

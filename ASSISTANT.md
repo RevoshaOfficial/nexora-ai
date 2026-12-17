@@ -31,9 +31,17 @@ The local wake package is sherpa-onnx 2.0.4 with the GigaSpeech Zipformer 3.3M k
 | Open the calendar | Calendar |
 | Open DaVinci | DaVinci Resolve |
 | Open up the music folder | Finder opens the music directory configured in aliases.json |
+| Play Waka Waka | Prefer the standard recording |
+| Play Waka Waka piano | Choose the named version |
+| Boys don’t cry | Recognise a complete multiword song title during an active turn |
+| Play something by Shakira | Start the first matching track, preferring standard versions |
+| Next song / previous track | Step through local audio filenames alphabetically while mpv is active |
+| Find the word deadline | Open Find and fill the verified browser find field |
+| Move this window to the left | Tile the current window on its current screen |
+| Clear context | Clear recent task and shortcut context |
 | Chat, stop | Cancel the active task |
 
-The Spark build uses Firefox for HTTPS links. A browser-restricted session refuses a different target. Opening a URL does not sign you in. For songs, choose the file in Finder. The assistant does not modify, copy or index your music.
+The Spark build uses Firefox for HTTPS links. A browser-restricted session refuses a different target. Opening a URL does not sign you in. You can choose a file in Finder or ask for it by title. With filename matching enabled, the app keeps a local index in memory and refreshes it when the folder changes.
 
 ## Make it yours
 
@@ -41,7 +49,7 @@ Say **“Chat, when I say uni, I mean Blackboard”**, then select **Save** in t
 
 Open **local/config/aliases.json**. Add a key inside the appropriate object and save. For example, add `"uni": "https://blackboard.durham.ac.uk/"` to `websites` to say “open uni”. Add `"check uni": "open Blackboard"` to `phrases` for an exact command. Folder values start with `~/` or `/`. Use application bundle names without .app in **applications.json** before adding nicknames. Phrase targets must be a single existing instant command. No shell or script expansion is supported. Invalid changes retain the last valid configuration in the running brain.
 
-**settings.json** controls routing, the classifier timeout, first-turn reasoning and timings. The three files reload on the next command. Native matches bypass both planners. Qwen only considers short paraphrases naming one registered app. It can select open or pass. Other tasks use the configured planner. A unique current accessibility button can be pressed directly in a shared app. Unrecognised simple launch names can trigger an Open or Cancel choice in the menu. Complex requests go to Spark.
+**settings.json** controls routing, the classifier timeout, first-turn reasoning and timings. The three files reload on the next command. Native matches bypass both planners. Qwen can choose a named app or a sequence of up to four browser actions. Each choice must match the relevant clause and pass the normal execution checks. An 800 ms ceiling bounds local inference. Successful mappings can be reused in the same context. A unique current accessibility button can be pressed directly in a shared app. Unrecognised simple launch names can trigger an Open or Cancel choice in the menu. Complex requests go to Spark.
 
 ## Spark vision
 
@@ -93,7 +101,7 @@ Progress, captions and confirmation controls stay visible when **Show pixel curs
 - “Open music” opens the folder. “Play SOS by ABBA” matches a single audio file in that folder. Set `match_music_files` to true in local/config/aliases.json to index filenames. The index refreshes when the directory changes. Use the songs object for exceptions, for example `"songs": {"the cure": "Olivia Rodrigo - the cure Official Music Video.mp3"}`. Use filenames only.
 - “Go on YouTube and play SOS” opens the video when the matched filename ends in a YouTube ID in brackets. Otherwise Firefox opens YouTube results. “Search up this song” gives you 15 seconds to say “play” followed by the title. A search sends the title to YouTube.
 - “Download this song” or “download this audio” saves MP3. “Download this video” or “save this video” saves MP4. Add “as MP3” or “as MP4” to override, or say “download this as MP4”. Yo Chat reads the current Firefox YouTube video using Accessibility and strips playlist and tracking parameters. You can also type `download https://www.youtube.com/watch?v=B402rKl4bUg`. Only download material you have permission to save. This requires full-screen sharing in Drive or Background, yt-dlp and ffmpeg. Both formats use folders.music by default. Set folders.videos in local/config/aliases.json to an existing absolute folder to redirect MP4. One job per format can run alongside other commands. Files ending in [video ID].mp3 or [video ID].mp4 prevent repeats in that folder. Stop cancels both jobs.
-- While Spark plans, a recognised local song can play through ~/.nix-profile/bin/mpv without taking focus. Say “stop music” to stop that player. When no planner is running, songs open in the default macOS player. Other desktop actions still use Switch task or Do next.
+- While Spark plans, a recognised local song can play through ~/.nix-profile/bin/mpv without taking focus. Say “stop music” to stop that player. For normal playback Yo Chat also prefers mpv, with the default macOS player as a fallback. Other desktop actions still use Switch task or Do next.
 
 ## Speech, captions and everyday controls
 
@@ -112,3 +120,13 @@ The caption panel on the main display shows the preview, recognised command and 
 In full-screen Drive or Background, try “open a new tab”, “restore the last closed tab”, “go back twice” or “select the address bar”. Yo Chat rechecks the front browser before sending keys. With no supported browser in front, a new tab targets Firefox. “Search the web for …” opens Google in Firefox. Search terms go to Google. “Another one” repeats a successful new, next or previous tab command in the same browser for up to 60 seconds. Stop clears this temporary context. Qwen can map indirect tab requests to a small list of shortcuts. Unresolved requests retain the Spark route.
 
 The local build includes the matching Python source and shows the Git revision in Settings. It shares the installation’s existing virtual environment, configuration and models. To publish from a linked worktree, set YOCHAT_INSTALL_ROOT to the absolute path of the installation checkout when running ./scripts/assistant-build. The builder checks both directories belong to the same repository and verifies the signed bundle before swapping it into place. Rebuild from an earlier revision to roll back.
+
+### Context, safety and timing
+
+A title can include the artist or a version such as piano, live or instrumental. Use “play” for single-word titles. An exact alias in the songs object takes precedence. When multiple tracks tie, say “play [title] by [artist]”. A local music miss asks for clarification. To search online, explicitly say “search YouTube for [title]”.
+
+The last five shortcut actions expire after 60 seconds. The assistant retains shortcut identifiers and app context without retaining search terms or dictated text in this list. The hands-free microphone window has its own timer. App changes invalidate repeat commands. Copy, paste, select all, find, undo and redo are scoped to supported browsers and editors (Notes, TextEdit, Pages and VS Code). Paste, undo and redo require an editable field. Custom player controls, protected fields and apps with limited Accessibility support can refuse an action.
+
+Run `./scripts/assistant metrics` in an installation checkout of this branch for median and 95th-percentile component timings. Task completion measures acknowledgement, not whether the recogniser chose the intended action. The logged intervals can overlap. A routing-only test excludes speech, model inference, execution and app startup.
+
+For a linked worktree deployment, `YOCHAT_KEEP_ICON=1` retains the installed app icon. If the installation changes during compilation the builder stops before swapping bundles.

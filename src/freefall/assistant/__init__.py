@@ -134,6 +134,8 @@ class Router:
                 return alias
             if key in self.names or key in self.websites or key in self.folders:
                 return "open " + self.names.get(key, key)
+            if key in ("downloads", "desktop", "documents", "pictures", "movies"):
+                return "open " + key.capitalize()
         request = re.sub(r"^open up\s+", "open ", request, flags=re.I)
         if m := re.fullmatch(r"(?:open|launch|switch to)\s+(.+)", request, re.I):
             name = self.names.get(norm(m[1]))
