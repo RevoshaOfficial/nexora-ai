@@ -198,6 +198,37 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
     }
 
+    @Test func aLatePausedAfterANewTalkBeganKeepsTheNewRecording() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A, transcription still pending on the server
+        s.userStop()
+        s.resumeInput()
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // C begins before the Paused acknowledgement
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": .string("Paused")]))
+        s.sendAudio(PCMChunker.littleEndian([9]), seq: 4)
+        s.endAudio()
+        audioError(s, fallback: true)  // C
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
+    }
+
+    @Test func aLatePausedAfterTheNewTalkEndedKeepsTheNewRecording() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A, transcription still pending on the server
+        s.userInput(.killAll)  // Esc twice
+        s.resumeInput()
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8, 9]), seq: 3)  // C, released before Paused arrives
+        s.endAudio()
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": .string("Paused")]))
+        audioError(s, fallback: true)  // C
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
+    }
+
     @Test func whenAppleCannotHearItTheBrainsMessageShows() async throws {
         let (s, sent, errors) = session(FakeRecognizer(result: .failure(OnDeviceSpeechError.nothingHeard)))
         talk(s)
