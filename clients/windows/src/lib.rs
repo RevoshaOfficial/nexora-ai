@@ -33,6 +33,7 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
+use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
@@ -115,21 +116,41 @@ fn list_displays() -> Result<(), String> {
 fn run_real(a: &Args, display: Option<u32>, print: impl FnMut(String)) -> Result<(), String> {
     // Resolve a requested number before a potentially slow brain startup.
     #[cfg(windows)]
-    let selected = {
+    let selected = if let Some(number) = display {
         win::init()?;
-        display.map(win::capture::select_display).transpose()?
+        Some((number, win::capture::select_display(number)?))
+    } else {
+        None
     };
     #[cfg(not(windows))]
-    let selected = None;
+    let selected = display;
     let exe = std::env::current_exe().unwrap_or_default();
-    let mut started = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    let mut started = ensured.started;
     if let Some(b) = &started {
         for note in b.notes() {
             eprintln!("brain: {note}");
         }
     }
-    eprintln!("{}", disclosure_on(a, display));
-    let result = real(a, selected, print);
+    // The brain may listen on the next free port (another program held the asked one).
+    let a = &Args {
+        brain: ensured.url,
+        ..a.clone()
+    };
+    let owner_token = ensured.owner_token;
+    // A run without --text only checks the connection: no capture backend,
+    // no input hooks; the fake ones stand in and no frame is sent. It still
+    // proves the token of the brain this run started.
+    let result = if a.text.is_none() {
+        let backends = fakes::backends(None).0;
+        let hooks = RunHooks {
+            owner_token,
+            ..RunHooks::fake()
+        };
+        runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
+    } else {
+        real(a, owner_token, selected, print)
+    };
     match &mut started {
         // The brain this run started: if it died, its own output says why.
         Some(b) => result.map_err(|e| match b.exited() {
@@ -151,12 +172,22 @@ pub fn explain(error: String) -> String {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, selected: Option<win::capture::DisplayHandle>, output: impl FnMut(String)) -> Result<(), String> {
+fn real(
+    a: &Args,
+    owner_token: Option<String>,
+    selected: Option<(u32, win::capture::DisplayHandle)>,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    // An explicit selection already initialized Windows for monitor enumeration.
+    if selected.is_none() {
+        win::init()?;
+    }
+    let (number, handle) = selected.unzip();
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends_on_display(
         target,
         a.mode == freefall_client_core::protocol::Mode::Background,
-        selected,
+        handle,
     )?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
@@ -164,15 +195,20 @@ fn real(a: &Args, selected: Option<win::capture::DisplayHandle>, output: impl Fn
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
+        // What is shared, printed once the user said yes.
+        consent: Some(Gate::terminal(a.yes).sharing(disclosure_on(a, number))),
+        owner_token,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
 
 #[cfg(not(windows))]
-fn real(_: &Args, _: Option<()>, _: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, owner_token: Option<String>, _: Option<u32>, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        consent: Some(Gate::terminal(a.yes)),
+        owner_token,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -216,7 +252,7 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
+            real(&runner::parse_args(&[]).unwrap(), None, None, |_| {})
                 .unwrap_err()
                 .contains("Windows only")
         );
