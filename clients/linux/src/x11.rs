@@ -718,6 +718,11 @@ impl Input for XTestInput {
         self.x.conn.sync().map_err(e)?;
         Ok("hid-events")
     }
+
+    /// Same launcher as the Wayland backend: it starts a process, no input events.
+    fn open(&mut self, target: &str) -> Result<&'static str, String> {
+        crate::launcher::open_target(target)
+    }
 }
 
 // ------------------------------------------------------------------ monitor

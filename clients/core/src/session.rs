@@ -28,6 +28,9 @@ pub struct ClientConfig {
     pub scope: CaptureScope,
     pub drive_consent: bool,
     pub confirm: ConfirmPolicy,
+    /// False: `session.create` carries `confirmations: false`, so the brain
+    /// acts without asking first. Deny rules and quit/close still apply.
+    pub confirmations: bool,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
@@ -47,6 +50,7 @@ impl ClientConfig {
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
+            confirmations: true,
             platform: platform_of(client_name).map(str::to_string),
             extra_capabilities: Vec::new(),
             defer_confirm: false,
@@ -64,7 +68,17 @@ pub type RawEventHandler = Box<dyn FnMut(&str, &Value)>;
 /// Returns `Ok(true)` if handled by the overlay (acknowledged with `observed.via = "overlay"`).
 pub type DrawCommandHandler = Box<dyn FnMut(&WireCommand, Option<Mapping>) -> Result<bool, String>>;
 
-const KEEP_FRAMES: usize = 16;
+/// Frame mappings kept for pointer lines (a few dozen bytes each). The brain
+/// sends a line with the frame the model saw, which on a busy screen is many
+/// frames ago once the model answers (a 5 s reply at 4 fps is 20 frames):
+/// keeping only 16 refused most planned clicks with no_frame_mapping.
+const KEEP_FRAMES: usize = 1024;
+/// What a line that never places the pointer is planned with (keys, typing,
+/// waits): `plan` does not read it.
+const UNUSED_MAPPING: Mapping = Mapping {
+    region: [0.0; 4],
+    frame: [0; 2],
+};
 const KEEP_TABLES: usize = 8;
 
 pub struct Client<T: Transport> {
@@ -194,6 +208,7 @@ impl<T: Transport> Client<T> {
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            confirmations: (!self.cfg.confirmations).then_some(false),
             platform: self.cfg.platform.clone(),
         };
         self.send(ev::SESSION_CREATE, &create)?;
@@ -610,13 +625,18 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
+        let mapping = c
+            .frame_seq
+            .or(c.seq)
+            .and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m));
+        let mapping = match mapping {
+            Some(m) => m,
+            // Keys, typing and waits go wherever focus is: they never read a
+            // frame's mapping, so a frame that already left the ring must not
+            // refuse them. Only a line that places the pointer needs its frame.
+            None if line.point().is_none() => UNUSED_MAPPING,
+            None => return Err("no_frame_mapping".into()),
+        };
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();

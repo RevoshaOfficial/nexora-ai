@@ -71,6 +71,10 @@ def test_noise_tags_are_not_a_request():
         assert clean_transcript(text) == "", text
     assert clean_transcript(" Open the notes. [BLANK_AUDIO]") == "Open the notes."
     assert clean_transcript("افتح الملاحظات") == "افتح الملاحظات"
+    # Gemini's tags: a task "<noise>" was planned and acted on.
+    for text in ("<noise>", "<noise> <noise>", "<NOISE>", "<silence>", "<inaudible>"):
+        assert clean_transcript(text) == "", text
+    assert clean_transcript("pesquise sobre girafas <noise>") == "pesquise sobre girafas"
 
 
 @pytest.mark.parametrize(

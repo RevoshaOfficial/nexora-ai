@@ -204,6 +204,10 @@ def test_recoverable_table_and_prompts():
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
     for mode in ("drive", "guide"):
         assert recoverable("no_target_app", mode) is None
+    # An app that was not found launched nothing, so Drive may try another name.
+    assert recoverable("open_not_found", "drive") == RECOVERY_HINTS["open_not_found"]
+    assert recoverable('open_not_found: no app or folder named "Brave Browser"', "drive")
+    assert recoverable("open_not_found", "guide") is None
     for error in ("stale_target", "open_failed", "", None, "deny"):
         assert recoverable(error, "background") is None
     # The terminal runner has no open command: its prompt is unchanged.
@@ -213,6 +217,84 @@ def test_recoverable_table_and_prompts():
     for platform in ("windows", "linux"):
         assert system_prompt(platform=platform, app_client=True) == system_prompt(platform=platform)
     assert system_prompt(platform="macos", app_client=True, guide=True) == system_prompt(platform="macos", guide=True)
+
+
+def test_linux_app_client_that_opens_apps_is_offered_open_instead_of_the_app_search():
+    # The KDE app launches .desktop apps (capability `open`). Without the
+    # line in its prompt the model pressed Super, typed the name and pressed
+    # return, and one refused key ended the task in Drive mode.
+    search = "Press win (the Super key) to open the app search"
+    plain = system_prompt(platform="linux", app_client=True)
+    opens = system_prompt(platform="linux", app_client=True, opens_apps=True)
+    assert search in plain and 'open "Name"' not in plain
+    assert search not in opens and 'open "Name"' in opens
+    assert 'open "Firefox"' in opens and "Never use the Super key app search" in opens
+    assert "alt+tab switches apps" in opens  # launching opens a new window, it does not switch
+    # A search is one open line, not open the browser, wait and type (the
+    # typed line outlived its frame and the giraffe search stopped).
+    assert 'open "https://www.google.com/search?q=giraffes"' in opens
+    assert "search?q=" not in plain
+    # Told to press Super "alone", the model pressed it, typed "Kate" and
+    # pressed return instead of open "Kate".
+    assert "press it alone" in plain and "press it alone" not in opens
+    assert "Never press win or cmd" in opens
+    assert "copy X Y W H" not in opens  # the Linux client has no copy
+    # The terminal runner and Guide are unchanged, and so are macOS and Windows.
+    assert system_prompt(platform="linux", opens_apps=True) == system_prompt(platform="linux")
+    assert system_prompt(platform="linux", app_client=True, opens_apps=True, guide=True) == system_prompt(
+        platform="linux", guide=True
+    )
+    assert system_prompt(platform="macos", app_client=True, opens_apps=True) == system_prompt(
+        platform="macos", app_client=True
+    )
+    assert system_prompt(platform="windows", app_client=True, opens_apps=True) == system_prompt(platform="windows")
+
+
+def test_app_not_found_in_linux_drive_is_feedback_and_the_planner_tries_another_name(monkeypatch):
+    # "abre o Brave": the model wrote open "Brave Browser", the KDE client
+    # found no app by that name and launched nothing (open_not_found). Drive
+    # used to stop the task right there; now the planner gets one more try.
+    as_brain_host(monkeypatch, "linux")
+    seen = []
+    planner(monkeypatch, [['open "Brave Browser"'], ['open "Brave"', 'done "opened Brave"']], seen)
+
+    async def run():
+        async with client("drive", platform="linux", drive_consent=True, capabilities=["open"]) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="abre o Brave")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'open "Brave Browser"' and first["mode"] == "drive"
+            await refuse(ws, first, 'open_not_found: no app or folder named "Brave Browser"')
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == 'open "Brave"'
+            await ack(ws, second)
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "opened Brave"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert 'open "Name"' in seen[0][0]  # the capability reached the prompt
+    feedback = seen[1][1]
+    assert 'open "Brave Browser" did not run (open_not_found)' in feedback
+    assert RECOVERY_HINTS["open_not_found"] in feedback
+
+
+def test_linux_drive_without_the_open_capability_keeps_the_app_search(monkeypatch):
+    as_brain_host(monkeypatch, "linux")
+    seen = []
+    planner(monkeypatch, [['done "x"']], seen)
+
+    async def run():
+        async with client("drive", platform="linux", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="abre o Brave")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert 'open "Name"' not in seen[0][0] and "Press win (the Super key)" in seen[0][0]
 
 
 async def run_tasks(ws, s, texts, via="user"):

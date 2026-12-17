@@ -855,6 +855,9 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
+                # Off macOS, open "Name" is offered only to a client that
+                # says it launches apps (capability `open`).
+                opens_apps="open" in self.capabilities and not self.local,
                 background=self.mode == "background",
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
@@ -1112,6 +1115,7 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 b = self.brain(decider=decider, model=NoModel())
+                b.log_lines = False  # _log_instant: the kind only, never the arguments
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]

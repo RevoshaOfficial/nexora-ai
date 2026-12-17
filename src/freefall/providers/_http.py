@@ -91,6 +91,14 @@ async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     yield None
 
 
+# A busy or briefly unreachable model server ("503 high demand", a dropped
+# connection) fails a whole task on one request. Waits before each new try;
+# only while nothing has been read, so no reply is ever seen twice.
+RETRY_DELAYS_S = (0.5, 1.5)
+RETRY_STATUS = frozenset({500, 502, 503, 504})
+RETRY_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.RemoteProtocolError)
+
+
 async def sse_json(
     url: str,
     *,
@@ -99,7 +107,31 @@ async def sse_json(
     timing: StreamTiming | None = None,
     base_url: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
-    """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
+    """POST `payload` and yield each SSE `data:` JSON object as it arrives.
+    A server error (RETRY_STATUS) or a connection failure before the first
+    object is tried again after each of RETRY_DELAYS_S."""
+    for delay in (*RETRY_DELAYS_S, None):
+        started = False
+        try:
+            async for event in _sse_json_once(url, headers, payload, timing, base_url):
+                started = True
+                yield event
+            return
+        except ProviderError as exc:
+            if started or delay is None or _status(exc) not in RETRY_STATUS:
+                raise
+        except RETRY_ERRORS:
+            if started or delay is None:
+                raise
+        await asyncio.sleep(delay)
+
+
+def _status(exc: ProviderError) -> int | None:
+    head = str(exc).split(" ", 2)
+    return int(head[1]) if len(head) > 1 and head[0] == "HTTP" and head[1].isdigit() else None
+
+
+async def _sse_json_once(url, headers, payload, timing, base_url) -> AsyncIterator[dict[str, Any]]:
     c = client(base_url or _origin(url))
     async with c.stream("POST", url, headers=headers, json=payload) as resp:
         if timing:

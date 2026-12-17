@@ -54,6 +54,14 @@ pub struct AppSettings {
     /// PipeWire `node.name` of the selected microphone (empty = system default).
     #[serde(default)]
     pub mic_device: String,
+    /// False is "Permissão total": the brain acts without asking first. Deny
+    /// rules (sudo, rm -rf, curl | sh in a terminal) and quit/close still apply.
+    #[serde(default = "confirmations_default")]
+    pub confirmations: bool,
+}
+
+fn confirmations_default() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -77,6 +85,7 @@ impl Default for AppSettings {
             show_overlay: true,
             brain_port: 8765,
             mic_device: String::new(),
+            confirmations: true,
         }
     }
 }
@@ -280,8 +289,9 @@ pub fn run_kde_app(fake_backends: bool) -> Result<(), String> {
     let codex_ready = detect_codex_ready();
     let mut microphones: Vec<AudioDevice> = list_microphones();
     app_log(&format!(
-        "starting freefall-kde mode={} provider={} decider={} stt={} lang={} codex_ready={} mics={}",
+        "starting freefall-kde mode={} confirmations={} provider={} decider={} stt={} lang={} codex_ready={} mics={}",
         settings.mode,
+        settings.confirmations,
         settings.provider,
         settings.decider,
         settings.stt,
@@ -735,6 +745,20 @@ pub fn run_kde_app(fake_backends: bool) -> Result<(), String> {
                         settings.speech_enabled = !settings.speech_enabled;
                         settings.save();
                         speaker.update_settings(settings.speech_settings(), secrets::get_key("openai"));
+                        ui_dirty = true;
+                    }
+                    "toggle_confirmations" => {
+                        settings.confirmations = !settings.confirmations;
+                        settings.save();
+                        app_log(&format!(
+                            "full access {}",
+                            if settings.confirmations {
+                                "off: confirmations on"
+                            } else {
+                                "on: confirmations off"
+                            }
+                        ));
+                        should_reconnect = true;
                         ui_dirty = true;
                     }
                     "toggle_overlay" => {
@@ -1192,6 +1216,7 @@ pub fn run_kde_app(fake_backends: bool) -> Result<(), String> {
                     "live_pending": matches!(live_mode, LiveMode::Starting | LiveMode::Stopping),
                     "speech_enabled": settings.speech_enabled,
                     "show_overlay": settings.show_overlay,
+                    "confirmations": settings.confirmations,
                     "backend_info": format!("{backend_info} · frames: {frames_sent}"),
                     "active_task": active_task,
                     "last_say": last_say,
@@ -1293,6 +1318,14 @@ fn toggle_talk(
     Ok(())
 }
 
+/// `open` in session.create: the brain then plans `open "App"` instead of the
+/// Super key app search. Drive launches through `launcher` (Wayland and X11)
+/// and Dry-run only plans it. Background and Guide input cannot launch apps,
+/// so they leave it out and the model never writes it there.
+fn open_capability(mode: Mode) -> Option<&'static str> {
+    matches!(mode, Mode::Drive | Mode::DryRun).then_some("open")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_session(
     ws_url: &str,
@@ -1327,6 +1360,7 @@ fn open_session(
     let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
     cfg.mode = mode;
     cfg.drive_consent = settings.drive_consent;
+    cfg.confirmations = settings.confirmations;
     cfg.confirm = ConfirmPolicy::Deny;
     cfg.defer_confirm = true;
     cfg.extra_capabilities = vec![
@@ -1335,6 +1369,7 @@ fn open_session(
         "draw".into(),
         "routines".into(),
     ];
+    cfg.extra_capabilities.extend(open_capability(mode).map(String::from));
     if let (Some(name), Some(binding)) = (private, target) {
         cfg.scope = CaptureScope::Private {
             display: 1,
@@ -1370,4 +1405,17 @@ fn open_session(
     }
     let _: HashMap<(), ()> = HashMap::new();
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_is_declared_only_where_the_client_can_launch() {
+        assert_eq!(open_capability(Mode::Drive), Some("open"));
+        assert_eq!(open_capability(Mode::DryRun), Some("open"));
+        assert_eq!(open_capability(Mode::Background), None);
+        assert_eq!(open_capability(Mode::Guide), None);
+    }
 }

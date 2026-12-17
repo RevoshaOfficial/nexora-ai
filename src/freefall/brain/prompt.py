@@ -36,11 +36,15 @@ _WINDOWS_SHORTCUTS = """- Press win to open Start, ctrl+l for the browser addres
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
-_LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
+_LINUX_APP_SEARCH_LINE = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
+_LINUX_SHORTCUTS = (
+    _LINUX_APP_SEARCH_LINE
+    + """
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - Shift+Delete deletes files permanently in file managers. Never use destructive shell commands."""
+)
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
@@ -133,6 +137,21 @@ OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
+)
+# A Linux app client that declares the `open` capability (the KDE app in
+# Drive and Dry-run) launches apps from their .desktop entries, folders and
+# links. Launching opens a new window of an app that is already running, so
+# alt+tab still switches apps. It has no `copy`.
+_LINUX_OPEN_LINES = """- To open an app or a folder, write open "Name" with the app's name (open "Firefox", open "Dolphin", open "Downloads"). Never use the Super key app search for that.
+- To show a web page or search the web, open its address in one line: open "https://www.google.com/search?q=giraffes" (words joined with +). It opens in the user's browser, so never open the browser first and type into it.
+- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document, alt+tab switches apps."""
+_LINUX_SUPER_LINE = "- On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut."
+# With open "Name" there is no reason to press Super at all: it only opens the
+# desktop's launcher, and a model told to press it alone typed the app's name there.
+_LINUX_OPEN_SUPER_LINE = "- On this computer ctrl is the shortcut key. Never press win or cmd: that is the Super key, which opens the desktop's launcher, not an app."
+_LINUX_OPEN_COMMAND_LINES = (
+    'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
+    'open "Name"               (open an app or folder: open "Firefox", open "Downloads")\n'
 )
 
 # Background mode acts inside one app at a time without the user's focus or
@@ -255,6 +274,7 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    opens_apps: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
@@ -262,6 +282,9 @@ def system_prompt(
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
+    opens_apps: an app client off macOS that declared the `open` capability
+    (session.create): on Linux the prompt lists open "Name" instead of the
+    Super key app search. Without it the prompt never mentions open there.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -281,6 +304,12 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    elif app_client and opens_apps and not guide and platform == "linux":
+        prompt = (
+            prompt.replace(_LINUX_APP_SEARCH_LINE, _LINUX_OPEN_LINES)
+            .replace(_LINUX_SUPER_LINE, _LINUX_OPEN_SUPER_LINE)
+            .replace("wait MS ", _LINUX_OPEN_COMMAND_LINES + "wait MS ", 1)
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

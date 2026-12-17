@@ -586,6 +586,26 @@ fn session_create_carries_the_platform() {
     );
 }
 
+#[test]
+fn session_create_turns_confirmations_off_only_when_asked() {
+    let create_with = |confirmations: bool| {
+        let (client_end, brain_end) = mem_pair();
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut cfg = ClientConfig::new("freefall-linux/0.1");
+        cfg.confirmations = confirmations;
+        let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+        c.start(Duration::from_secs(1)).unwrap();
+        brain.expect("session.create")
+    };
+    assert_eq!(
+        create_with(true).get("confirmations"),
+        None,
+        "the default leaves the key out, so the brain asks as usual"
+    );
+    assert_eq!(create_with(false)["confirmations"], json!(false));
+}
+
 fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(None);
@@ -907,4 +927,26 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
+}
+
+#[test]
+fn keys_and_typing_run_after_their_frame_left_the_ring() {
+    // The model answered after its frame aged out (a busy screen): `type`
+    // was refused with no_frame_mapping and the whole task stopped. Only a
+    // line that places the pointer needs its frame.
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "t", "line": "type \"girafas\"", "frame_seq": 99, "mode": "dry-run"},
+            {"cmd_id": "p", "line": "press return", "frame_seq": 99, "mode": "dry-run"},
+        ]),
+    );
+    assert_eq!(r[0]["observed"]["planned"], json!(["unicode 7 chars"]), "{r:?}");
+    assert_eq!(r[1]["ok"], json!(true), "{r:?}");
+    // A click with that frame is still refused: full_screen_dry_run_plans_and_posts_nothing.
 }

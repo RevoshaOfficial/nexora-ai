@@ -309,7 +309,7 @@ class WireSink(Executor):
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
 # unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# the real pointer and keyboard are in play, except DRIVE_RECOVERABLE.
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
@@ -323,6 +323,12 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+# Refusals Drive mode recovers from too. open_not_found: the client found no
+# app, folder or link by that name and launched nothing (macOS resolves the
+# name first, Linux checks its .desktop entries), and no input event was
+# posted, so the planner may try another name. A wrong name is the usual
+# reason, and stopping there ended the whole task.
+DRIVE_RECOVERABLE = frozenset({"open_not_found"})
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -336,9 +342,12 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if mode in ("background", "dry-run") or (mode == "drive" and code in DRIVE_RECOVERABLE):
+        return RECOVERY_HINTS.get(code)
+    return None
 
 
 def client_to_session(at, frame):
@@ -466,6 +475,14 @@ class SessionBrain(Brain):
             # line, nothing was acted on, the run goes on.
             return
         if error or timing.extra.get("verdict") == "deny":
+            # Which line, and who refused it (the client's error, or the
+            # safety gate's reason): "command rejected" alone said neither.
+            detail = (
+                dict(line=cmd.raw, written=cmd.as_written, error=error, reason=timing.extra.get("reason"))
+                if self.log_lines
+                else dict(command=cmd.verb)
+            )
+            self._log("command_refused", **detail, verdict=timing.extra.get("verdict"), mode=s.mode)
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
@@ -533,6 +550,7 @@ class SessionBrain(Brain):
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
+        commands = [self.native(c) for c in commands]
         self.task = "Direct commands"
         try:
             for i, cmd in enumerate(commands, 1):

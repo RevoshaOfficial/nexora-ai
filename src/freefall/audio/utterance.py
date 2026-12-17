@@ -31,8 +31,11 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
     return any(rms_dbfs(pcm[i : i + step]) > SILENCE_DBFS for i in range(0, len(pcm), step))
 
 
-# [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
-_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
+# [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪, and the
+# angle-bracket tags Gemini writes for audio without words (<noise>,
+# <silence>, <inaudible>): before those were dropped, a cough became the
+# task "<noise>" and the planner acted on it.
+_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|<[^<>]*>|[♪♫]+")
 
 
 def clean_transcript(text: str) -> str:

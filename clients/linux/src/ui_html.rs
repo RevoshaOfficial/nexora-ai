@@ -200,6 +200,10 @@ pub const CONTROL_HTML: &str = r##"<!doctype html>
         <span class="small" style="color:var(--amber)">Allow Drive mode to control mouse &amp; keyboard (EIS)</span>
         <button id="driveConsentBtn" onclick="send({cmd:'toggle_drive_consent'})">Grant</button>
       </div>
+      <div class="switch" style="padding-top:4px;border-top:1px solid var(--border)">
+        <span id="fullAccessHint" class="small">Pede confirmação antes de enviar, apagar, pagar ou usar senha</span>
+        <button id="btnFullAccess" style="white-space:nowrap" onclick="send({cmd:'toggle_confirmations'})">Permissão total: Off</button>
+      </div>
       <div class="row between" style="padding-top:4px;border-top:1px solid var(--border)">
         <span class="label">Capture Scope</span>
         <div class="row">
@@ -626,6 +630,15 @@ window.__ffState = function(s) {
   const bSp = document.getElementById('btnSpeech');
   bSp.textContent = 'Speak Replies: ' + (s.speech_enabled ? 'On' : 'Off');
   bSp.classList.toggle('active', !!s.speech_enabled);
+  const full = s.confirmations === false;
+  const bFull = document.getElementById('btnFullAccess');
+  bFull.textContent = 'Permissão total: ' + (full ? 'On' : 'Off');
+  bFull.classList.toggle('danger', full);
+  const hFull = document.getElementById('fullAccessHint');
+  hFull.textContent = full
+    ? 'Age sem pedir confirmação. Continuam bloqueados sudo, rm -rf e curl|sh no terminal, e fechar ou sair de um app ainda pergunta.'
+    : 'Pede confirmação antes de enviar, apagar, pagar ou usar senha';
+  hFull.style.color = full ? 'var(--red)' : '';
   const bOv = document.getElementById('btnOverlay');
   bOv.textContent = 'Companion: ' + (s.show_overlay ? 'On' : 'Off');
   bOv.classList.toggle('active', !!s.show_overlay);

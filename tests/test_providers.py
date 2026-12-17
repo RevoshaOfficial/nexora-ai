@@ -319,7 +319,11 @@ def gemini_reply(*chunks):
 
 
 @pytest.mark.parametrize("status", [200, 429, 502])
-def test_gemini_does_not_retry_http_400_in_error_text(mock, gemini_provider, status):
+def test_gemini_does_not_retry_http_400_in_error_text(mock, gemini_provider, status, monkeypatch):
+    # About the no-thinking fallback only: a 502 is also retried as a busy
+    # server (test_http_retry), which this test turns off.
+    monkeypatch.setattr("freefall.providers._http.RETRY_DELAYS_S", ())
+
     def handler(request):
         if len(seen) > 1:
             return gemini_reply("ready")  # A spurious retry would hide the original failure.

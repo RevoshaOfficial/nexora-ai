@@ -354,6 +354,39 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+_KEY_NAMES = {"control": "ctrl", "option": "alt", "cmd": "win"}
+
+
+def linux_shortcut(cmd: Command) -> Command:
+    """A macOS shortcut habit, rewritten for a Linux session.
+
+    On Linux `cmd` (also win, super) is the Super key, and the desktop binds
+    it: KDE locks the screen on Super+L and shows the desktop on Super+D.
+    Models trained on macOS write cmd+KEY for the app's own shortcut, which
+    is ctrl+KEY there; cmd+tab switches apps (alt+tab), and cmd+space opens
+    the app search (Super alone). Super pressed alone, and every other line,
+    stay as written. The model is shown its own line (`source`).
+    """
+    if cmd.verb != "press":
+        return cmd
+    keys = cmd.args["keys"]
+    if "cmd" not in keys or len(keys) == 1:
+        return cmd
+    others = [k for k in keys if k != "cmd"]
+    if set(others) <= {"shift", "tab"} and "tab" in others:
+        new = ["option", *others]
+    elif others == ["space"]:
+        new = ["cmd"]
+    else:
+        new = []
+        for k in keys:
+            k = "control" if k == "cmd" else k
+            if k not in new:
+                new.append(k)
+    raw = "press " + "+".join(_KEY_NAMES.get(k, k) for k in new)
+    return Command("press", {**cmd.args, "keys": new}, raw, cmd.index, source=cmd.as_written)
+
+
 def parse_line(
     line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
 ) -> Parsed | None:

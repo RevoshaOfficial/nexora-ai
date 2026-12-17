@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import sys
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -28,20 +27,39 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..platforms import resolve_platform
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+_LIVE_PLACES = {"macos": "Mac", "windows": "Windows PC", "linux": "Linux PC"}
+
+# The Linux client's keys: ctrl is the shortcut key, and `cmd` (alias win) is
+# the Super key, which KDE binds alone (Super+L locks the screen). A model told
+# it was on a Mac wrote cmd+l for the address bar.
+_LIVE_LINUX_KEYS = """
+On this computer ctrl is the shortcut key: press ctrl+l focuses the browser address bar, ctrl+t opens a tab, ctrl+a selects all. Never write cmd or win in a shortcut: it is the Super key."""
+_LIVE_OPEN = """
+To open an app or folder, act with open "Name" (open "Firefox", open "Downloads"). To show a web page or search the web, open its address: open "https://www.google.com/search?q=giraffes" (words joined with +), never type it into the screen first."""
+
+
+def live_prompt(platform: str | None = None, *, opens_apps: bool = False) -> str:
+    """The Live system prompt for the client's OS (session.create `platform`;
+    None: the brain's own). opens_apps: the client launches apps and links
+    for `open "Name"` (always on the macOS app; capability `open` elsewhere)."""
+    platform = resolve_platform(platform)
+    modifier = "cmd" if platform == "macos" else "ctrl"
+    extra = (_LIVE_LINUX_KEYS if platform == "linux" else "") + (_LIVE_OPEN if opens_apps else "")
+    return f"""You are Freefall, a voice and screen assistant on the user's {_LIVE_PLACES[platform]}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    type "text"        press enter         press {modifier}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
-  To fill a field: click @"the field", then type "text", then press enter if it should submit.
+  To fill a field: click @"the field", then type "text", then press enter if it should submit.{extra}
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
@@ -52,6 +70,10 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+
+
+# The brain's own OS, as before: what a caller without a session gets.
+LIVE_PROMPT = live_prompt()
 
 TOOLS = [
     ToolSpec(
@@ -273,8 +295,16 @@ class LiveAgent:
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
+    def system_prompt(self) -> str:
+        """The Live prompt for the client's OS. A client that declared the
+        `open` capability (the Linux KDE app) also gets open "Name" and web
+        searches by address."""
+        s = self.s
+        opens = not getattr(s, "local", False) and "open" in getattr(s, "capabilities", ())
+        return live_prompt(getattr(s, "platform", None), opens_apps=opens)
+
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(self.system_prompt(), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -384,6 +414,7 @@ class LiveAgent:
                 raise
             except Exception as exc:
                 self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+                self._log("live_error", error=f"{type(exc).__name__}: {exc}"[:300])
             if ev.kind == "closed":
                 if self.s.live is self:
                     await self.s.live_stop(disconnected=True)
@@ -425,6 +456,8 @@ class LiveAgent:
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
+            if ev.final:
+                self._log("live_heard", text=self.user_text[-400:])
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
@@ -446,14 +479,24 @@ class LiveAgent:
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+                self._log("live_said", text=self.agent_text[-400:])
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            self._log("live_error", error=ev.text[:300])
 
     # ------------------------------------------------------------------- tools
+    def _log(self, type_: str, **fields) -> None:
+        """The session's run log (serve --runs-dir), when it keeps one: what
+        Live heard and said, each tool call with its result, and errors.
+        Before this a Live action that failed left no trace on disk."""
+        telemetry = getattr(self.s, "telemetry", None)
+        if telemetry is not None:
+            telemetry.event(type_, **fields)
+
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
@@ -486,6 +529,7 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
+        self._log("live_tool", tool=ev.name, args=ev.args, result=result, ms=round((done - t0) * 1000))
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:

@@ -71,14 +71,26 @@ fn find_python() -> Option<PathBuf> {
     Some(PathBuf::from("python3"))
 }
 
-fn log_file_path() -> Option<PathBuf> {
+/// `$XDG_DATA_HOME/freefall` (`~/.local/share/freefall`).
+fn data_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    let dir = base.join("freefall");
+    Some(base.join("freefall"))
+}
+
+fn log_file_path() -> Option<PathBuf> {
+    let dir = data_dir()?;
     let _ = fs::create_dir_all(&dir);
     Some(dir.join("brain.log"))
+}
+
+/// `serve --runs-dir`: one JSONL log per session (each line the brain ran or
+/// refused, and why), so a task that stopped can be read back. Local only;
+/// typed text is in it, so the brain creates the dir 0700 and each file 0600.
+fn runs_dir() -> Option<PathBuf> {
+    Some(data_dir()?.join("runs"))
 }
 
 pub fn port_open(host: &str, port: u16) -> bool {
@@ -161,6 +173,9 @@ impl BrainSupervisor {
         ]);
         if !cfg.stt_language.trim().is_empty() && cfg.stt_language != "auto" {
             cmd.args(["--stt-language", cfg.stt_language.trim()]);
+        }
+        if let Some(dir) = runs_dir() {
+            cmd.arg("--runs-dir").arg(dir);
         }
 
         // Inject API keys from KDE Wallet strictly via environment (never touches disk).

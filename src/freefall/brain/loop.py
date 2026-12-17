@@ -34,6 +34,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    linux_shortcut,
     parse_line,
     quote,
 )
@@ -127,6 +128,9 @@ class BrainConfig:
     draw_visible: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
+    # Off macOS, only a client that declared the `open` capability launches
+    # apps (the Linux KDE app); the prompt offers open "Name" only then.
+    opens_apps: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -296,6 +300,9 @@ class Brain:
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
+        # False: lines, their arguments and client errors stay out of the run
+        # log (instant commands, which record only their kind).
+        self.log_lines = True
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
@@ -368,6 +375,19 @@ class Brain:
         # reads the same time as the close on a 15.6 ms Windows clock). Any
         # other key at or after the close is a takeover.
         return at < self._answered_t or (keycode in RETURN_KEYCODES and at - self._answered_t < ANSWER_GRACE_S)
+
+    def native(self, cmd: Command) -> Command:
+        """The line in the session platform's own shortcuts: on Linux a
+        macOS cmd+KEY becomes ctrl+KEY (commands.linux_shortcut). Every
+        line goes through here before the gate sees it."""
+        if resolve_platform(self.cfg.platform) != "linux":
+            return cmd
+        out = linux_shortcut(cmd)
+        if out is not cmd:
+            self.print(f"  {cmd.raw} -> {out.raw} (Linux shortcut)")
+            if self.log_lines:
+                self._log("shortcut_rewritten", line=cmd.raw, to=out.raw)
+        return out
 
     def interrupt(self, reason: str = "user input", keycode: int | None = None, at: float | None = None) -> None:
         """Called from the input monitor (on the loop) when the user takes
@@ -489,7 +509,9 @@ class Brain:
             else:
                 self._refused_turn = True
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                can_open = self.cfg.app_client and (
+                    resolve_platform(self.cfg.platform) == "macos" or self.cfg.opens_apps
+                )
                 how = (
                     'To launch or switch to an app write open "App Name".'
                     if can_open
@@ -967,6 +989,8 @@ class Brain:
         else:
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        if verdict.action != "allow" and verdict.reason:
+            timing.extra["reason"] = verdict.reason[:200]
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.risk is not None:
@@ -1014,6 +1038,8 @@ class Brain:
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
+            if verdict.action != "allow" and verdict.reason:
+                timing.extra["reason"] = verdict.reason[:200]
             timing.extra["risk_backend"] = verdict.backend
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
@@ -1293,6 +1319,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            opens_apps=self.cfg.opens_apps,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
@@ -1362,6 +1389,7 @@ class Brain:
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     continue
+                p = self.native(p)
                 n_cmds += 1
                 t = ActionTiming(
                     turn=turn,
