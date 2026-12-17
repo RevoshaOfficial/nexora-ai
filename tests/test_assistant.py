@@ -581,7 +581,13 @@ def test_music_pair(router, monkeypatch, first_ok):
         assistant.load(assistant.ROOT)
 
 
-@pytest.mark.parametrize(("spoken", "reply"), [("Yes.", "yes"), ("Yo Chat, no!", "no")])
+REPLY_CASES = [
+    ("Yes.", "yes"), ("Yeah!", "yes"), ("YEP", "yes"), ("Sure.", "yes"), ("Go   ahead!", "yes"),
+    ("No.", "no"), ("Nah", "no"), ("Nope!", "no"), ("Cancel.", "no"),
+]
+
+
+@pytest.mark.parametrize(("spoken", "reply"), REPLY_CASES + [("Yo Chat, no!", "no"), ("Chat, cancel", "no")])
 def test_voice_confirmation_requires_visible_prompt_and_mac_reply(router, monkeypatch, spoken, reply):
     from freefall.assistant import wake
     from freefall.server.session import HEADER
@@ -625,8 +631,8 @@ def test_voice_confirmation_requires_visible_prompt_and_mac_reply(router, monkey
     asyncio.run(asyncio.wait_for(go(), 5))
 
 
-@pytest.mark.parametrize("answer", ["yes", "no"])
-def test_automatic_reply_isolated_from_commands_and_wake(router, monkeypatch, answer):
+@pytest.mark.parametrize(("spoken", "answer"), REPLY_CASES)
+def test_automatic_reply_isolated_from_commands_and_wake(router, monkeypatch, spoken, answer):
     from freefall.assistant import wake
     from freefall.server.session import HEADER
     from freefall.audio.stt import LocalWhisper
@@ -634,7 +640,7 @@ def test_automatic_reply_isolated_from_commands_and_wake(router, monkeypatch, an
     monkeypatch.setattr(assistant, "current", lambda *a: router)
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", wake.SPEECH_URL)
     monkeypatch.setattr(wake, "load_speech_detector", lambda: None)
-    stt = AsyncMock(side_effect=["open Safari", "yes but wait", answer.capitalize() + "."])
+    stt = AsyncMock(side_effect=["go ahead and open Safari", "yeah, but wait", spoken])
     monkeypatch.setattr(LocalWhisper, "transcribe", stt)
 
     async def go():
@@ -711,7 +717,8 @@ def test_automatic_offer_cancel_during_inference(router, monkeypatch):
     asyncio.run(asyncio.wait_for(go(), 5))
 
 
-def test_handsfree_offer_cannot_reuse_yes_or_approve_outside_window(router, monkeypatch):
+@pytest.mark.parametrize(("yes", "no"), [("yes", "no"), ("go ahead", "cancel"), ("sure", "nah"), ("yep", "nope"), ("yeah", "no")])
+def test_handsfree_offer_cannot_reuse_yes_or_approve_outside_window(router, monkeypatch, yes, no):
     from freefall.assistant import wake
 
     monkeypatch.setattr(assistant, "current", lambda *a: router)
@@ -735,18 +742,19 @@ def test_handsfree_offer_cannot_reuse_yes_or_approve_outside_window(router, monk
                 await s.listen(b"", SimpleNamespace(take=AsyncMock(return_value=text)), prompt=key, handsfree=first)
 
             old = await offer()
-            await speak("yes", old, first=True)
+            await speak(yes, old, first=True)
             assert s.voice_prompt() == old
-            await speak("no", old)
+            await speak(no, old)
+            assert s.handsfree.token == "test"
             assert not s.choices.pending
             key = await offer()
-            await speak("yes", old)
+            await speak(yes, old)
             assert s.voice_prompt() == key
             assert "uni" not in assistant.load(assistant.ROOT).phrases
-            await speak("Yes!", key)
+            await speak(yes, key)
             assert not s.choices.pending and "uni" in assistant.load(assistant.ROOT).phrases
             s.start = AsyncMock()
-            await speak("yes", None)
+            await speak(yes, None)
             s.start.assert_not_called()
             await s.handsfree.disable()
             await until(ws, "assistant.state", state="off")
