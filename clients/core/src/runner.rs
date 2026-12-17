@@ -694,11 +694,13 @@ mod tests {
             ok: true,
             error: None
         }));
-        let sent: Vec<Value> = std::iter::from_fn(|| match brain.recv(Duration::from_millis(10)) {
-            Ok(Some(crate::transport::Incoming::Text(t))) => Some(serde_json::from_str(&t).unwrap()),
-            _ => None,
-        })
-        .collect();
+        // Everything the client sent, text only (frames are binary).
+        let mut sent: Vec<Value> = Vec::new();
+        while let Ok(Some(m)) = brain.recv(Duration::from_millis(10)) {
+            if let crate::transport::Incoming::Text(t) = m {
+                sent.push(serde_json::from_str(&t).unwrap());
+            }
+        }
         let kinds: Vec<&str> = sent.iter().filter_map(|m| m["type"].as_str()).collect();
         let create = &sent[0]["data"];
         assert_eq!(create["confirmations"], json!(true));
