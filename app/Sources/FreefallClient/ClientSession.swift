@@ -87,6 +87,7 @@ public struct GuideMark: Equatable, Sendable {
 
 /// What the UI (or freefall-client) hears about. All callbacks run on the main queue.
 public struct SessionEvents {
+    public var assistant: (String, [String: String]) -> Void = { _, _ in }
     public var log: (String) -> Void = { _ in }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
@@ -492,6 +493,10 @@ public final class ClientSession {
         connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
     }
 
+    public func chooseAssistant(_ choice: String, id: String) {
+        send("assistant.choice", ["choice": choice, "id": id])
+    }
+
     public func resumeInput() {
         stopped = false
         tap?.resetKillSwitch()
@@ -504,9 +509,14 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
-    public func sendAudio(_ chunk: Data, seq: UInt32) {
+    public func handsFree(_ enabled: Bool, token: String, seconds: Int = 15, phrase: String = "Yo Chat") {
+        send("assistant.handsfree", ["enabled": enabled ? "yes" : "no", "token": token,
+                                     "seconds": String(seconds), "phrase": phrase])
+    }
+
+    public func sendAudio(_ chunk: Data, seq: UInt32, wake: Bool = false) {
         guard mayTalk else { return }
-        connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
+        connection.send(media: MediaFrame(kind: wake ? .wake : .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
     /// Push to talk released. Carries the pointer at that moment, so a spoken
@@ -809,6 +819,8 @@ public final class ClientSession {
         // command, AX query or confirmation from it runs.
         guard mayTalk || env.type == EventType.sessionCreated else { return }
         switch env.type {
+        case "assistant.services", "assistant.offer", "assistant.state":
+            if let data = try? env.payload([String: String].self) { events.assistant(env.type, data) }
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
             if let c = try? env.payload(SessionCreated.self), created(c) {

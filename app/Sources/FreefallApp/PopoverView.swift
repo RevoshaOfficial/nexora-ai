@@ -246,9 +246,43 @@ struct PopoverView: View {
         }
     }
 
+    var wakeHint: String {
+        switch state.wakeState {
+        case "active":
+            if state.wakeSpeaking { return "Mic on · Hearing you…" }
+            return "Mic on · \(state.wakeSeconds)s to follow up or say “that’s enough”"
+        case "waiting": return "Mic on · Waiting locally for “\(state.assistantPrefs.phrase)”"
+        case "starting": return "Preparing local wake detector…"
+        default: return "Keeps the mic on locally. Follow up for \(state.assistantPrefs.seconds) seconds."
+        }
+    }
+
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            if state.usesSpark {
+                if let title = state.assistantOffer["title"], let id = state.assistantOffer["id"], let action = state.assistantOffer["action"] {
+                    Text(title).font(T.label).lineLimit(2)
+                    HStack {
+                        Button(action) { state.session?.chooseAssistant(action, id: id) }
+                        if action == "Switch task" {
+                            Button("Do next") { state.session?.chooseAssistant("Do next", id: id) }
+                        }
+                        Button("Cancel") { state.session?.chooseAssistant("Cancel", id: id) }
+                    }
+                }
+                Toggle("\(state.assistantPrefs.phrase) · Hands-free", isOn: Binding(get: { state.wakeToken != nil }, set: { state.setHandsFree($0) }))
+                    .toggleStyle(.switch).controlSize(.small)
+                    .disabled(state.wakeToken == nil && (state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
+                Text(wakeHint).font(T.callout).foregroundStyle(P.ink2)
+                if state.preferenceError { Text("Check local/config/voice.json").foregroundStyle(.orange) }
+                if state.label == .working && !state.assistantDetail.isEmpty {
+                    Text(state.assistantDetail).font(T.label)
+                }
+                let info = state.services
+                Text("Mac speech \(info["speech"] ?? "…") · Qwen \(info["local"] ?? "…")")
+                Text("SSH \(info["ssh"] ?? "…") · Spark vision \(info["spark"] ?? "…")")
+                if let warning = info["config"], !warning.isEmpty { Text(warning).foregroundStyle(.orange) }
+            } else { liveToggle.padding(.bottom, 3) }
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."

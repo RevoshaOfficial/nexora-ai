@@ -207,6 +207,18 @@ struct SettingsView: View {
 
     var models: some View {
         Form {
+            if state.usesSpark {
+                Section(header: FormHeader("Spark vision")) {
+                    LabeledContent("Planner", value: state.model)
+                    Picker("Screen detail", selection: $state.assistantPrefs.edge) {
+                        Text("Standard · 1280 px").tag(1280)
+                        Text("Compact · 1024 px").tag(1024)
+                    }
+                    .disabled(state.current != nil || state.wakeToken != nil || state.listening)
+                    Text("Compact sends fewer pixels. Use Standard for small text. Changing detail reconnects Freefall.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             brainSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
@@ -252,7 +264,9 @@ struct SettingsView: View {
                     }
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
-                Text(state.captureMode == .screen
+                Text(state.usesSpark
+                     ? "Whisper processes voice on this Mac. Spark receives the request and captured content for visual planning. Native shortcuts stay on the Mac."
+                     : state.captureMode == .screen
                      ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
                      : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
                     .font(T.callout).foregroundStyle(P.ink2)
@@ -355,27 +369,63 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                Text(state.usesSpark
+                     ? "Hold the talk keys or enable hands-free in the menu bar. Hands-free keeps the mic on until you turn it off, lock the Mac or disconnect."
+                     : "The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
-            Section(header: FormHeader("Speech to text")) {
-                Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Voice stays on this Mac")
-                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
-                            .font(T.callout).foregroundStyle(P.ink2)
+            if state.usesSpark {
+                Section(header: FormHeader("Hands-free")) {
+                    Picker("Wake phrase", selection: $state.assistantPrefs.phrase) {
+                        Text("Yo Chat").tag("Yo Chat")
+                        Text("Hey Chat").tag("Hey Chat")
+                    }
+                    Picker("Follow-up time", selection: $state.assistantPrefs.seconds) {
+                        ForEach([5, 15, 30], id: \.self) { Text("\($0) seconds").tag($0) }
+                    }
+                    Menu("Turn off hands-free when using…") {
+                        ForEach(AppState.shareableApps(), id: \.self) { name in
+                            Button(name) { state.assistantPrefs.excluded.append(name) }
+                                .disabled(state.assistantPrefs.excludes(name))
+                        }
+                    }
+                    ForEach(state.assistantPrefs.excluded, id: \.self) { name in
+                        LabeledContent(name) {
+                            Button("Remove") { state.assistantPrefs.excluded.removeAll { $0 == name } }
+                        }
+                    }
+                    Text("Changing these settings turns off hands-free. Re-enable it from the menu bar. Exclusions apply to the microphone only.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                    if state.preferenceError { Text("Check local/config/voice.json before enabling hands-free.").foregroundStyle(.orange) }
+                }
+                Section(header: FormHeader("Speech to text")) {
+                    LabeledContent("Whisper on this Mac") { Text(state.services["speech"] ?? "Connecting…") }
+                    Text("Freefall starts Whisper automatically. While waiting, only the local wake detector listens. After the wake phrase, Whisper transcribes requests and follow-ups on this Mac. Complex requests can send text and screen content to Spark.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                    if state.wakeToken != nil {
+                        Button("Turn off hands-free") { state.setHandsFree(false) }
                     }
                 }
-                Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
-                    state.voiceLanguage = code
-                    state.brainSettingsChanged()
-                })) {
-                    ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
+            } else {
+                Section(header: FormHeader("Speech to text")) {
+                    Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Voice stays on this Mac")
+                            Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
+                                .font(T.callout).foregroundStyle(P.ink2)
+                        }
+                    }
+                    Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
+                        state.voiceLanguage = code
+                        state.brainSettingsChanged()
+                    })) {
+                        ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
+                    }
+                    Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
-                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
-                    .font(T.callout).foregroundStyle(P.ink2)
+                SpeechRecognitionSection(state: state)
             }
-            SpeechRecognitionSection(state: state)
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -384,15 +434,20 @@ struct SettingsView: View {
                             .font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
-                Picker("Voice engine", selection: $state.voiceEngine) {
-                    Text("On this Mac").tag(SpeechSettings.Engine.system)
-                    Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
+                if state.usesSpark {
+                    Text("Freefall uses the Mac system voice. Hands-free mutes spoken replies.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                } else {
+                    Picker("Voice engine", selection: $state.voiceEngine) {
+                        Text("On this Mac").tag(SpeechSettings.Engine.system)
+                        Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
+                    }
+                    .disabled(!state.voiceOn)
+                    .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 }
-                .disabled(!state.voiceOn)
-                .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")
-                    if state.voiceEngine == .system {
+                    if state.usesSpark || state.voiceEngine == .system {
                         ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
                     } else {
                         ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
@@ -413,13 +468,14 @@ struct SettingsView: View {
                         .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
                 }
                 .disabled(!state.voiceOn)
-                Text(state.voiceEngine == .system
+                Text(state.usesSpark || state.voiceEngine == .system
                      ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
                      : (KeychainStore.has(account: "OPENAI_API_KEY")
                         ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
                         : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+            .disabled(state.wakeToken != nil)
         }
         .onAppear { microphoneList = state.microphones.inputDevices() }
     }
