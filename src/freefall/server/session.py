@@ -311,6 +311,9 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        # A mode change on the control connection can stop a Doubao turn
+        # while the app is already requesting a new one over its WebSocket.
+        self._mode_change = asyncio.Lock()
         # Live start attempts so far: a late stop of an older Live reports its
         # end only when no newer attempt came since (live_stop, public #1374).
         self.live_starts = 0
@@ -1424,9 +1427,12 @@ class Session:
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
 
-        if self.live is not None or self.guard_tripped():
-            return
-        self.live_starts += 1  # before any await or refusal: this attempt reports for itself
+        # Finish the mode change, including the previous off acknowledgement,
+        # before counting a new attempt. Release the lock before connecting.
+        async with self._mode_change:
+            if self.live is not None or self.guard_tripped():
+                return
+            self.live_starts += 1
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
@@ -1753,12 +1759,18 @@ class Session:
                     raise ValueError("unknown task: not started in this app session")
                 return self.describe_mcp(t)
             case "set_mode":
-                self.idle()
-                self.validate_mode(args["mode"])
-                if args["mode"] != self.mode and isinstance(self.live, ArkConversation):
-                    await self.live_stop()
-                self.mode = args["mode"]
-                return dict(mode=self.mode)
+                async with self._mode_change:
+                    mode = args["mode"]
+                    self.idle()
+                    self.validate_mode(mode)
+                    if mode != self.mode and isinstance(self.live, ArkConversation):
+                        await self.live_stop()
+                        # Another task can start or Drive consent can be
+                        # withdrawn while the cancelled transcription drains.
+                        self.idle()
+                        self.validate_mode(mode)
+                    self.mode = mode
+                    return dict(mode=self.mode)
             case "stop":
                 await self.stop()
                 return dict(stopped=True)

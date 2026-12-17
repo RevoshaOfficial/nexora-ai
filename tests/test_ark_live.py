@@ -62,6 +62,76 @@ def reply(text):
     )
 
 
+async def hold_mode_change(s, monkeypatch, mode):
+    """A control request is waiting for a cancelled transcription to drain."""
+    started, closing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def transcribe(*args):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            closing.set()
+            await release.wait()
+
+    monkeypatch.setattr(ark, "recognize", transcribe)
+    s.modes.add(mode)
+    await s.live_start()
+    microphone(s)
+    await started.wait()
+    change = asyncio.create_task(s.call("set_mode", mode=mode))
+    await closing.wait()
+    return change, release
+
+
+@pytest.mark.parametrize("refuse", [False, True])
+def test_live_restart_waits_for_the_mode_change_to_report_off(session, monkeypatch, refuse):
+    async def run():
+        change, release = await hold_mode_change(session, monkeypatch, "guide")
+        if refuse:
+            monkeypatch.delenv("ARK_API_KEY")
+        restarting = asyncio.Event()
+
+        async def app():
+            # The app sends these in order on one WebSocket. The mode change
+            # came through the independent control connection.
+            restarting.set()
+            await session.receive(json.dumps({"type": "live.stop", "data": {}}))
+            await session.receive(json.dumps({"type": "live.start", "data": {"provider": ARK_SEED}}))
+
+        retry = asyncio.create_task(app())
+        await restarting.wait()
+        release.set()
+        await asyncio.gather(change, retry)
+        states = events(session, "live.state")
+        assert [r["on"] for r in states] == [True, False, not refuse]
+        assert not states[1].get("error") and bool(states[2].get("error")) == refuse
+        assert session.mode == "guide" and bool(session.live) != refuse
+        assert not events(session, "live.transcript") and not events(session, "computer.commands")
+        await session.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
+@pytest.mark.parametrize("during", ["busy", "consent"])
+def test_mode_change_rechecks_the_session_after_speech_stops(session, monkeypatch, during):
+    async def run():
+        session.consent = True
+        change, release = await hold_mode_change(session, monkeypatch, "drive")
+        if during == "busy":
+            session.acting = True
+        else:
+            session.consent = False
+        release.set()
+        with pytest.raises(ValueError, match=during):
+            await change
+        assert session.mode == "dry-run" and session.live is None
+        session.acting = False
+        await session.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+
+
 @pytest.mark.parametrize("case", ["missing", "other_planner", "other_model", "local", "local_model"])
 def test_voice_requires_an_explicit_matching_seed_route(session, monkeypatch, case):
     s = session
