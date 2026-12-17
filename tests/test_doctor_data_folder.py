@@ -74,14 +74,22 @@ def test_a_folder_other_users_can_read_is_reported_as_shared(tmp_path):
     assert "shared" in text and "other users can read it" in text
 
 
-def test_a_folder_that_cannot_be_written_is_reported(tmp_path):
+def test_a_folder_that_cannot_be_written_is_reported(tmp_path, monkeypatch):
     locked = tmp_path / "data"
     locked.mkdir()
-    os.chmod(locked, 0o500)
-    try:
+    if os.name == "nt":
+        # Windows ignores POSIX chmod 0o500 on directories; simulate an ACL denial directly.
+        def deny(**_kwargs):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(datadir.tempfile, "mkstemp", deny)
         text = joined(datadir.report(locked))
-    finally:
-        os.chmod(locked, 0o700)
+    else:
+        os.chmod(locked, 0o500)
+        try:
+            text = joined(datadir.report(locked))
+        finally:
+            os.chmod(locked, 0o700)
     assert "not writable" in text
 
 
@@ -91,4 +99,5 @@ def test_reporting_writes_nothing(tmp_path):
     datadir.report(tmp_path)
     after = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
     assert before == after
-    assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o700
+    if os.name != "nt":
+        assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o700
