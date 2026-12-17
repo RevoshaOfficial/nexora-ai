@@ -791,9 +791,7 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(
-                    self.listen(bytes(self.audio), early, client_voiced=voiced)
-                )
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, client_voiced=voiced))
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)

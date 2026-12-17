@@ -69,6 +69,7 @@ def owner_proof(token: str, role: bytes, nonce: str) -> str:
 def _valid_nonce(nonce) -> bool:
     return isinstance(nonce, str) and 32 <= len(nonce) <= 128 and nonce.isascii() and nonce.isalnum()
 
+
 # The wire protocol major version this brain speaks. A client's session.create
 # may carry `api`: absent (older clients) means 1. Any other value is answered
 # with an error event and close code 4005 before a session is created.
@@ -86,12 +87,15 @@ def api_mismatch(data) -> tuple[str, str] | None:
     if api == PROTOCOL_API:
         return None
     if api > PROTOCOL_API:
-        return ("server_outdated",
-                f"this client speaks protocol {api}; this brain speaks {PROTOCOL_API}. "
-                "Update the Freefall app or the brain.")
-    return ("client_outdated",
-            f"this client speaks protocol {api}; this brain expects {PROTOCOL_API}. "
-            "Update the Freefall app.")
+        return (
+            "server_outdated",
+            f"this client speaks protocol {api}; this brain speaks {PROTOCOL_API}. "
+            "Update the Freefall app or the brain.",
+        )
+    return (
+        "client_outdated",
+        f"this client speaks protocol {api}; this brain expects {PROTOCOL_API}. Update the Freefall app.",
+    )
 
 
 # Task ids stay numeric and fit a JSON safe integer, but each brain process

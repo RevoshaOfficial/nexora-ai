@@ -79,6 +79,7 @@ def test_element_lines_parse_against_the_table():
     assert ty.verb == "el_type" and ty.args["text"] == 'Jev "x"\n'
     assert parse_line(ty.raw, elements=t).args["text"] == ty.args["text"]  # canonical line round-trips
 
+
 def test_select_lines_parse_against_the_table():
     t = table(FIELD, SEARCH, SEND)
     p = parse_line('select #2 "Search for…"', elements=t)
@@ -88,14 +89,14 @@ def test_select_lines_parse_against_the_table():
     assert parse_line("select #2 Search", elements=t).reason.startswith("select #N needs a quoted option")
     assert isinstance(parse_line("select #2", elements=t), Rejected)
     assert parse_line("Select the option in the menu", elements=t) is None  # prose
-    assert isinstance(parse_line("select #99 \"x\"", elements=t), Rejected)
-    assert parse_line("select #2 \"x\"", elements=None).reason == "no element table this turn; use coordinates"
+    assert isinstance(parse_line('select #99 "x"', elements=t), Rejected)
+    assert parse_line('select #2 "x"', elements=None).reason == "no element table this turn; use coordinates"
     # disabled elements cannot be selected
     disabled = dict(SEARCH, n=5, enabled=False)
     t2 = table(FIELD, disabled)
     assert isinstance(parse_line('select #5 "Search"', elements=t2), Rejected)
     # canonical line round-trips
-    p = parse_line('select #2 "a \"b\""', elements=t)
+    p = parse_line('select #2 "a "b""', elements=t)
     assert p.args["option"] == 'a "b"' and parse_line(p.raw, elements=t).args["option"] == p.args["option"]
     assert describe_command(p).startswith("select #2")
     assert "select" in p.as_written

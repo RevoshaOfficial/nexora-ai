@@ -302,7 +302,11 @@ def system_prompt(
     if guide:
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
         return prompt + el + seen + _language_hint(language)
-    el = (ELEMENT_PROMPT + (SELECT_ELEMENT_PROMPT if select else "") + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
+    el = (
+        (ELEMENT_PROMPT + (SELECT_ELEMENT_PROMPT if select else "") + (DRAW_ELEMENT_PROMPT if draw else ""))
+        if elements
+        else ""
+    )
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 

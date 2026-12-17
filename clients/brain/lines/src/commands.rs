@@ -522,7 +522,9 @@ pub fn parse_line(
         rest = new_rest;
     }
 
-    if verb == "focus" || (["press", "click", "type", "point", "select"].contains(&verb.as_str()) && rest.starts_with('#')) {
+    if verb == "focus"
+        || (["press", "click", "type", "point", "select"].contains(&verb.as_str()) && rest.starts_with('#'))
+    {
         return element_line(&verb, &verb_raw, &verb_word, &rest, raw, index, elements);
     }
 
