@@ -15,8 +15,9 @@ from __future__ import annotations
 import ctypes
 import sys
 import threading
-import time
 from typing import Callable
+
+from .events import HeldState, OSEvent, release_all
 
 CTRL_C_EVENT = 0
 CTRL_BREAK_EVENT = 1
@@ -31,33 +32,87 @@ REASONS = {
     CTRL_SHUTDOWN_EVENT: "shutdown",
 }
 
-# Long enough for a post already under way on the run's thread to finish and be
-# counted as held, short next to the five seconds Windows gives a handler after
-# a close.
-SETTLE_S = 0.05
+# How long the handler waits for a post already under way on the run's thread,
+# well inside the five seconds Windows gives a handler after a close. A post
+# that takes longer is still let go: the gate counts a press from the moment it
+# starts.
+POST_WAIT_S = 2.0
 
 _HANDLER_ROUTINE = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(ctypes.c_int, ctypes.c_ulong)
+
+
+class _Gate:
+    """The input backend as the run sees it: every post goes through
+    `ConsoleExitRelease`; everything else is the backend's own."""
+
+    def __init__(self, backend, owner: ConsoleExitRelease):
+        self._backend = backend
+        self._owner = owner
+
+    def post(self, ev: OSEvent) -> None:
+        self._owner._post(self._backend, ev)
+
+    def __getattr__(self, name):
+        return getattr(self._backend, name)
 
 
 class ConsoleExitRelease:
     """While started, a console end other than Ctrl+C stops the run and lets go
     of held input before Windows ends the process. `release` is the run's own
     cleanup call; the handler and the run's `finally` share it under one lock,
-    so a key is let go once even when both run."""
+    so a key is let go once even when both run.
+
+    With the run's input backend behind `gate`, posts share that lock too: the
+    handler waits for a post already under way, then only the handler posts,
+    and it lets go of every press the gate let through, whether or not the run
+    had counted it as held yet."""
 
     def __init__(
         self,
         release: Callable[[], object],
         stop: Callable[[str], object],
         kernel32=None,
-        settle_s: float = SETTLE_S,
+        post_wait_s: float = POST_WAIT_S,
     ):
         self._release = release
         self._stop = stop
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._kernel32 = kernel32
-        self._settle_s = settle_s
+        self._post_wait_s = post_wait_s
         self._routine = None
+        self._backend = None
+        self._down = HeldState()
+        self._ending: int | None = None  # the handler's thread, once a console end began
+
+    def gate(self, backend):
+        """Wrap the run's input backend so its posts pass through here."""
+        self._backend = backend
+        return _Gate(backend, self)
+
+    def _post(self, backend, ev: OSEvent) -> None:
+        if threading.get_ident() == self._ending:
+            # The handler letting go. It may have stopped waiting for a post
+            # that never returned, so it does not wait for the lock again.
+            self._count(ev)
+            backend.post(ev)
+            return
+        with self._lock:
+            if self._ending is not None:
+                return  # the run is ending: only the handler lets go
+            self._count(ev)
+            backend.post(ev)
+
+    def _count(self, ev: OSEvent) -> None:
+        # Counted before the post: once a press may have reached Windows, it is
+        # let go.
+        if ev.kind == "key_down" and ev.key and ev.key not in self._down.keys:
+            self._down.keys.append(ev.key)
+        elif ev.kind == "key_up" and ev.key in self._down.keys:
+            self._down.keys.remove(ev.key)
+        elif ev.kind == "mouse_down":
+            self._down.button = ev.button
+        elif ev.kind == "mouse_up":
+            self._down.button = None
 
     def start(self) -> ConsoleExitRelease:
         if self._kernel32 is None:
@@ -82,13 +137,36 @@ class ConsoleExitRelease:
         reason = REASONS.get(ctrl_type)
         if reason is None:
             return 0  # Ctrl+C: Python's own handler raises KeyboardInterrupt
+        # Stop first so the run posts nothing new, wait for a post already under
+        # way, then let go. Nothing here may keep Windows from ending the process.
         try:
-            # Stop first so the run posts nothing new, then let go. A second
-            # pass catches a key that was going down while the first ran.
             self._stop(reason)
-            self.release()
-            time.sleep(self._settle_s)
-            self.release()
         except Exception:
             pass
+        held = self._lock.acquire(timeout=self._post_wait_s)
+        try:
+            self._ending = threading.get_ident()
+            try:
+                self._release()
+            except Exception:
+                pass
+            self._let_go_of_the_rest()
+        finally:
+            if held:
+                self._lock.release()
         return 0  # the next handler ends the process, as before
+
+    def _let_go_of_the_rest(self) -> None:
+        """Presses the gate let through that the run's own release missed,
+        such as a key whose post was still returning when the console closed."""
+        if self._backend is None:
+            return
+        try:
+            evs = release_all(self._down)
+        except Exception:
+            return
+        for ev in evs:
+            try:
+                self._backend.post(ev)
+            except Exception:
+                pass

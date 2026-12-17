@@ -106,7 +106,7 @@ def test_ctrl_c_is_left_to_python():
 def test_each_console_end_stops_the_run_and_lets_go(event, reason):
     executor, recorder, killswitch = holding("hold mouse", "hold shift")
     k32 = Kernel32()
-    ConsoleExitRelease(executor.release_all, killswitch.trigger, kernel32=k32, settle_s=0).start()
+    ConsoleExitRelease(executor.release_all, killswitch.trigger, kernel32=k32).start()
     # Windows calls the handler on a thread of its own, then ends the process.
     answer = []
     caller = threading.Thread(target=lambda: answer.append(k32.routine(event)))
@@ -121,7 +121,7 @@ def test_each_console_end_stops_the_run_and_lets_go(event, reason):
 def test_the_handler_and_the_runs_finally_let_go_once():
     executor, recorder, killswitch = holding("hold mouse", "hold shift")
     k32 = Kernel32()
-    guard = ConsoleExitRelease(executor.release_all, killswitch.trigger, kernel32=k32, settle_s=0).start()
+    guard = ConsoleExitRelease(executor.release_all, killswitch.trigger, kernel32=k32).start()
     k32.routine(CTRL_CLOSE_EVENT)
     k32.routine(CTRL_BREAK_EVENT)
     guard.release()
@@ -138,33 +138,87 @@ def test_the_finally_alone_still_lets_go():
     assert not killswitch.stopped
 
 
-def test_a_key_going_down_while_the_handler_runs_is_let_go_too():
-    # The run's thread was already past its stop check, posting a key, when the
-    # console closed. The second pass after the settle catches it.
-    executor, recorder, killswitch = holding("hold shift")
-    first = threading.Event()
+class Stalling(DryRunBackend):
+    """Windows has a press as soon as its post starts; the post itself returns
+    `stall_s` later, so the run counts the key as held only then."""
 
-    def release():
-        executor.release_all()
-        first.set()
+    def __init__(self, stall_s):
+        super().__init__()
+        self.stall_s = stall_s
+        self.pressing = threading.Event()
 
-    def in_flight():
-        first.wait(5)
-        recorder.post(SimpleNamespace(kind="key_down", key="control", button=None))
-        executor.held.keys.append("control")
+    def post(self, e):
+        super().post(e)
+        if e.kind in ("key_down", "mouse_down"):
+            self.pressing.set()
+            time.sleep(self.stall_s)
 
-    poster = threading.Thread(target=in_flight)
-    poster.start()
+
+def closing_while_pressing(line, stall_s, post_wait_s=console_exit.POST_WAIT_S):
+    """A real executor on a thread of its own posts `line` through the gate;
+    the console closes while that post is still returning. Returns what had
+    gone out when the handler returned (Windows ends the process there), and
+    the recorder."""
+    recorder, killswitch = Stalling(stall_s), KillSwitch()
+    executor = Executor(recorder, SessionClock(), killswitch)
     k32 = Kernel32()
-    ConsoleExitRelease(release, killswitch.trigger, kernel32=k32, settle_s=0.2).start()
-    k32.routine(CTRL_CLOSE_EVENT)
-    poster.join(5)
-    assert kinds(recorder) == [
-        ("key_down", "shift"),
-        ("key_up", "shift"),
-        ("key_down", "control"),
-        ("key_up", "control"),
-    ]
+    guard = ConsoleExitRelease(executor.release_all, killswitch.trigger, kernel32=k32, post_wait_s=post_wait_s)
+    executor.backend = guard.gate(executor.backend)
+    guard.start()
+    run = threading.Thread(target=lambda: asyncio.run(executor.execute(parse_line(line), None)))
+    run.start()
+    assert recorder.pressing.wait(5)
+    assert k32.routine(CTRL_CLOSE_EVENT) == 0
+    at_return = kinds(recorder)
+    run.join(5)
+    return at_return, recorder
+
+
+# Review on public #1641: with a fixed 50 ms settle, a press whose post
+# returned later than that stayed down.
+@pytest.mark.parametrize("stall_s", [0.2, 1.0])
+def test_a_key_whose_post_returns_late_is_let_go_before_the_process_ends(stall_s):
+    at_return, recorder = closing_while_pressing("hold shift", stall_s)
+    assert at_return == [("key_down", "shift"), ("key_up", "shift")]
+    assert kinds(recorder) == at_return  # nothing after
+
+
+def test_a_button_whose_post_returns_late_is_let_go():
+    at_return, _ = closing_while_pressing("hold mouse", 0.2)
+    assert at_return == [("mouse_down", "left"), ("mouse_up", "left")]
+
+
+def test_a_post_that_never_returns_in_time_is_let_go_without_waiting_for_it():
+    # The handler stops waiting well inside the time Windows gives it. The
+    # press counts from the moment its post started, so it is let go anyway.
+    started = time.monotonic()
+    at_return, _ = closing_while_pressing("hold shift", 1.0, post_wait_s=0.05)
+    assert at_return == [("key_down", "shift"), ("key_up", "shift")]
+    assert time.monotonic() - started < 5
+
+
+def test_after_a_console_end_only_the_handler_posts():
+    executor, recorder, killswitch = holding("hold shift")
+    k32 = Kernel32()
+    guard = ConsoleExitRelease(executor.release_all, killswitch.trigger, kernel32=k32)
+    gated = guard.gate(recorder)
+    guard.start()
+    k32.routine(CTRL_BREAK_EVENT)
+    # The run's thread, already past its own stop check, tries one more press.
+    late = threading.Thread(target=gated.post, args=(SimpleNamespace(kind="key_down", key="control", button=None),))
+    late.start()
+    late.join(5)
+    assert kinds(recorder) == [("key_down", "shift"), ("key_up", "shift")]
+
+
+def test_the_gate_is_the_backend_in_every_other_way():
+    recorder = DryRunBackend()
+    recorder.max_type_chars = 40
+    gated = ConsoleExitRelease(lambda: None, lambda _: None, kernel32=Kernel32()).gate(recorder)
+    assert gated.name == "dry-run" and gated.max_type_chars == 40 and gated.posted is recorder.posted
+    assert getattr(gated, "missing", None) is None
+    gated.post(SimpleNamespace(kind="key_down", key="shift", button=None))
+    assert kinds(recorder) == [("key_down", "shift")]
 
 
 def test_a_failing_release_does_not_keep_windows_from_ending_the_process():
@@ -172,7 +226,7 @@ def test_a_failing_release_does_not_keep_windows_from_ending_the_process():
         raise OSError("input desktop gone")
 
     k32 = Kernel32()
-    ConsoleExitRelease(broken, lambda _: None, kernel32=k32, settle_s=0).start()
+    ConsoleExitRelease(broken, lambda _: None, kernel32=k32).start()
     assert k32.routine(CTRL_CLOSE_EVENT) == 0
 
 
