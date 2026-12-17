@@ -173,7 +173,15 @@ def test_hesitation_does_not_start_another_handsfree_task():
 
 def test_side_conversation_while_busy_stays_out_of_the_queue_and_history(monkeypatch, capsys):
     async def check():
-        remarks = ["I packed a sandwich for lunch.", "Alex said to open Calculator.", "Can you pass the salt?"]
+        remarks = [
+            "I packed a sandwich for lunch.",
+            "Alex said to open Calculator.",
+            "Can you pass the salt?",
+            "Hey, Freefall.",
+            "Freefall, please.",
+            "Please?",
+            "Could you...",
+        ]
         phrases = ["Open Calculator.", *remarks, "Next tab."]
         remaining = iter(phrases)
         heard = asyncio.Event()
@@ -220,6 +228,7 @@ def test_handsfree_filter_preserves_requests_and_explicit_input():
                 "New tab.",
                 "Summarize this page.",
                 "Freefall, what is on my screen?",
+                "Type Freefall.",
                 "打开计算器",
             ):
                 await session.listen(b"", transcript=text, handsfree=True)
