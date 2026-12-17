@@ -134,7 +134,10 @@ def test_jev_mode_answers_predicate_choice_and_score_with_calibration():
     assert all(r.url.path == "/api/generate" for r in seen)
     payloads = [json.loads(r.content) for r in seen]
     assert all(p["raw"] is True and p["think"] is False and p["logprobs"] is True for p in payloads)
-    assert all(p["top_logprobs"] == 20 and p["options"]["num_predict"] == 1 for p in payloads)
+    assert all(
+        p["top_logprobs"] == 20 and p["options"]["num_predict"] == 1 and p["options"]["num_ctx"] == 2048
+        for p in payloads
+    )
     # Autoregressive skeleton fills earlier answers into subsequent prompts.
     assert '"done": "B"' in payloads[1]["prompt"]
     assert '"target": "B"' in payloads[2]["prompt"]
@@ -204,7 +207,18 @@ def test_chat_mode_uses_api_chat_and_forwards_frames():
     body = json.loads(seen[0].content)
     assert body["stream"] is False and body["think"] is False and body["logprobs"] is True
     assert body["options"]["num_predict"] == 1
+    assert "num_ctx" not in body["options"]
     assert body["messages"][1]["images"] == [FRAME.b64()]
+    assert out[0].probability > 0.95
+
+
+def test_jev_mode_expands_num_ctx_for_long_prompts():
+    seen: list[httpx.Request] = []
+    d = OllamaLogprobsDecider("mertkayacs/wahler-4b")
+    with server(lp_reply([("B", -0.05), ("A", -4.0)]), seen):
+        out = asyncio.run(d.decide([QUESTIONS[0]], text="x" * 7000))
+    body = json.loads(seen[0].content)
+    assert body["options"]["num_ctx"] == 4096
     assert out[0].probability > 0.95
 
 

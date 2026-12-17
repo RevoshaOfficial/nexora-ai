@@ -391,6 +391,9 @@ class OllamaLogprobsDecider:
                 prefix, marker, rest = rendered.partition(DECISION_TOKEN)
                 if not marker:
                     raise MalformedDecision("Ollama Jev prompt lost decision marker")
+                # Dedicated Jev decision prompts are ~300-600 tokens; capping
+                # num_ctx keeps the decider small in VRAM alongside a local planner.
+                jev_ctx = 4096 if len(prefix) > 6000 else 2048
                 body: dict[str, Any] = {
                     "model": self.model,
                     "prompt": prefix,
@@ -399,7 +402,7 @@ class OllamaLogprobsDecider:
                     "think": False,
                     "logprobs": True,
                     "top_logprobs": TOP_LOGPROBS,
-                    "options": {"temperature": 0, "num_predict": 1},
+                    "options": {"temperature": 0, "num_predict": 1, "num_ctx": jev_ctx},
                 }
                 table = await self._post("/api/generate", body)
                 temp = _temperature(self.slug, q.kind, self.language)
