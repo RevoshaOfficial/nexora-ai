@@ -1,6 +1,8 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use std::time::Duration;
+
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -14,6 +16,10 @@ pub struct Frame {
     /// The process the pixels came from: Some(binding) for a Private-mode
     /// frame built only from that process's windows, None for full screen.
     pub owner: Option<TargetBinding>,
+    /// How long before `grab()` returned the pixels were acquired, when the
+    /// backend reads frames the OS queued earlier (Windows, PipeWire). None
+    /// means the grab itself.
+    pub age: Option<Duration>,
 }
 
 pub trait Capture {

@@ -332,6 +332,7 @@ impl PipeWireFrames {
                             stride,
                             format,
                             data,
+                            received: Some(std::time::Instant::now()),
                         };
                         publish_frame(&shared, frame, &first_frame);
                     })

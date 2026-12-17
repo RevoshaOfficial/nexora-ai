@@ -115,6 +115,33 @@ fn frames_say_they_were_captured_after_the_inputs_before_them() {
 }
 
 #[test]
+fn a_queued_frame_says_when_it_was_captured_not_when_it_was_grabbed() {
+    // Windows and Wayland can hand back a frame the OS queued before the
+    // click. Its `captured` must be before the command's `at`, or the brain
+    // counts the stale picture as showing the click.
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    let at = r[0]["at"].as_f64().unwrap();
+    *h.age.borrow_mut() = Some(Duration::from_secs(5));
+    assert!(c.capture_once().unwrap());
+    let ts = brain.expect("media")["ts"].as_f64().unwrap();
+    let captured = brain.expect("media.frame.meta")["captured"].as_f64().unwrap();
+    assert!(captured <= at && captured <= ts, "{captured} <= {at}, {ts}");
+    *h.age.borrow_mut() = None;
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let fresh = brain.expect("media.frame.meta")["captured"].as_f64().unwrap();
+    assert!(at < fresh, "{at} < {fresh}");
+}
+
+#[test]
 fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());

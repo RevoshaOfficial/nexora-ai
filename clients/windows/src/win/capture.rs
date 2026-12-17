@@ -27,6 +27,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
@@ -133,6 +134,8 @@ struct Stream {
     session: GraphicsCaptureSession,
     size: SizeInt32,
     last: Option<Bgra>,
+    /// QPC time (100 ns) of the frame in `last`, as Windows reported it.
+    last_time: i64,
 }
 
 impl Stream {
@@ -147,13 +150,14 @@ impl Stream {
             session,
             size,
             last: None,
+            last_time: 0,
         })
     }
 
     /// The newest frame: drain what Windows queued, keep the last, read it
     /// back. Waits for the first frame; later, an unchanged screen reuses the
     /// previous one.
-    fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
+    fn latest(&mut self, d3d: &D3d) -> Result<(&Bgra, i64), String> {
         let deadline = Instant::now()
             + if self.last.is_none() {
                 FIRST_FRAME_WAIT
@@ -168,6 +172,7 @@ impl Stream {
                 }
             }
             if let Some(f) = newest {
+                let when = f.SystemRelativeTime().map_err(err("frame time"))?.Duration;
                 let content = f.ContentSize().map_err(err("content size"))?;
                 if !frame::has_pixels(content.Width, content.Height) {
                     // A minimized or mid-resize window sends an empty frame:
@@ -189,6 +194,7 @@ impl Stream {
                         self.size = content;
                     }
                     self.last = Some(img?);
+                    self.last_time = when;
                 }
             }
             if self.last.is_some() || Instant::now() >= deadline {
@@ -196,10 +202,32 @@ impl Stream {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.last
+        let last = self
+            .last
             .as_ref()
-            .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".into())
+            .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".to_string())?;
+        Ok((last, self.last_time))
     }
+}
+
+/// How long before now a Windows frame time (QPC, 100 ns units) was taken.
+/// Windows can report a frame slightly ahead of the counter; that is zero.
+fn frame_age(when_100ns: i64) -> Option<Duration> {
+    if when_100ns <= 0 {
+        return None;
+    }
+    let (mut counter, mut frequency) = (0i64, 0i64);
+    // SAFETY: both calls write one i64 into valid local variables.
+    unsafe {
+        QueryPerformanceCounter(&mut counter).ok()?;
+        QueryPerformanceFrequency(&mut frequency).ok()?;
+    }
+    if frequency <= 0 {
+        return None;
+    }
+    let now_100ns = (counter as i128 * 10_000_000) / frequency as i128;
+    let age = (now_100ns - when_100ns as i128) / 10_000;
+    Some(Duration::from_micros(age.max(0) as u64))
 }
 
 impl Drop for Stream {
@@ -302,7 +330,7 @@ impl WinCapture {
         self.monitors = fresh;
     }
 
-    fn monitor_stream(&mut self, display: u32) -> Result<(&Bgra, [i32; 4]), String> {
+    fn monitor_stream(&mut self, display: u32) -> Result<(&Bgra, [i32; 4], Option<Duration>), String> {
         self.refresh_layout();
         let m = *self
             .monitors
@@ -316,11 +344,11 @@ impl WinCapture {
             self.streams.insert(key, Stream::open(&self.d3d, item)?);
         }
         let d3d = &self.d3d;
-        let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
-        Ok((img, m.rect))
+        let (img, when) = self.streams.get_mut(&key).unwrap().latest(d3d)?;
+        Ok((img, m.rect, frame_age(when)))
     }
 
-    fn window_image(&mut self, hwnd: isize) -> Result<&Bgra, String> {
+    fn window_image(&mut self, hwnd: isize) -> Result<(&Bgra, Option<Duration>), String> {
         if !self.streams.contains_key(&hwnd) {
             // SAFETY: a top-level window handle of the bound target, checked by the caller.
             let item: GraphicsCaptureItem =
@@ -328,16 +356,18 @@ impl WinCapture {
             self.streams.insert(hwnd, Stream::open(&self.d3d, item)?);
         }
         let d3d = &self.d3d;
-        self.streams.get_mut(&hwnd).unwrap().latest(d3d)
+        let (img, when) = self.streams.get_mut(&hwnd).unwrap().latest(d3d)?;
+        Ok((img, frame_age(when)))
     }
 
-    fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
+    fn encode(&self, img: Bgra, owner: Option<TargetBinding>, age: Option<Duration>) -> Result<Frame, String> {
         let img = frame::fit(img, frame::MAX_EDGE);
         Ok(Frame {
             jpeg: self.jpeg.encode(&img)?,
             width: img.width,
             height: img.height,
             owner,
+            age,
         })
     }
 }
@@ -389,9 +419,9 @@ impl Capture for WinCapture {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
-            let (img, rect) = self.monitor_stream(display)?;
+            let (img, rect, age) = self.monitor_stream(display)?;
             let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            return self.encode(img, None);
+            return self.encode(img, None, age);
         };
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
@@ -418,8 +448,13 @@ impl Capture for WinCapture {
         let live: Vec<isize> = wanted.iter().map(|(h, _, _)| *h).collect();
         self.streams.retain(|k, _| *k < 0 || live.contains(k));
         let mut images: Vec<(Bgra, [f64; 4], [f64; 4])> = Vec::new();
+        let mut oldest: Option<Duration> = None;
         for (hwnd, rect, part) in wanted {
-            let img = self.window_image(hwnd)?.clone();
+            let (img, age) = self.window_image(hwnd)?;
+            let img = img.clone();
+            if let Some(age) = age {
+                oldest = Some(oldest.map_or(age, |o: Duration| o.max(age)));
+            }
             // Checked again after the read: a Store frame can be handed to
             // another app between the check above and the capture. Its pixels
             // are dropped, never composited.
@@ -442,6 +477,6 @@ impl Capture for WinCapture {
             })
             .collect();
         let img = frame::composite(plan.region, &layers);
-        self.encode(img, Some(target))
+        self.encode(img, Some(target), oldest)
     }
 }

@@ -304,6 +304,9 @@ pub struct RawFrame {
     pub stride: usize,
     pub format: PixelFormat,
     pub data: Vec<u8>,
+    /// When the capture thread received the frame, for frames the compositor
+    /// queued earlier; None means it was read at once.
+    pub received: Option<std::time::Instant>,
 }
 
 pub trait FrameSource {
@@ -397,6 +400,7 @@ impl Capture for PortalCapture {
             width: canvas.width,
             height: canvas.height,
             owner,
+            age: f.received.map(|t| t.elapsed()),
         })
     }
 }

@@ -309,9 +309,11 @@ impl<T: Transport> Client<T> {
             }
         };
         // Commands run in this same loop, so every input acknowledged so far
-        // was posted before this instant and none during the grab.
-        let captured = self.now();
+        // was posted before the grab and none during it. A backend that
+        // handed back a frame the OS queued earlier says how old it is.
+        let grabbed = self.now();
         let frame = self.b.capture.grab(display, &plan)?;
+        let captured = (grabbed - frame.age.unwrap_or_default().as_secs_f64()).max(0.0);
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
