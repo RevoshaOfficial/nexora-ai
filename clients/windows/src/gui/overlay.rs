@@ -100,7 +100,7 @@ impl Overlay {
                 return Err(e);
             }
         };
-        let mut o = Overlay {
+        let o = Overlay {
             hwnd,
             view,
             shown: Vec::new(),
