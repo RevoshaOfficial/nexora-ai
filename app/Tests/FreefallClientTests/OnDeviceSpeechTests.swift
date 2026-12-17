@@ -183,6 +183,21 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(r.heard == [PCMChunker.littleEndian([7, 8])])
     }
 
+    @Test func aStopDropsTheRecordingWhoseTranscriptionWasPending() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A, transcription still pending on the server
+        s.userStop()
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": .string("Paused")]))
+        s.resumeInput()
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8, 9]), seq: 3)  // C
+        s.endAudio()
+        audioError(s, fallback: true)  // C
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
+    }
+
     @Test func whenAppleCannotHearItTheBrainsMessageShows() async throws {
         let (s, sent, errors) = session(FakeRecognizer(result: .failure(OnDeviceSpeechError.nothingHeard)))
         talk(s)

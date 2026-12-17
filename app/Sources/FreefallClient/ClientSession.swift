@@ -563,6 +563,10 @@ public final class ClientSession {
         func dropNewest() { lock.withLock { if !waiting.isEmpty { waiting.removeLast() } } }
         /// The oldest recording was transcribed: the task its text started is now active.
         func settleOldest() { lock.withLock { if !waiting.isEmpty { waiting.removeFirst() } } }
+        /// The user stopped: the brain cancels the transcription it was running
+        /// and drops any audio, so none of the recordings waiting for an
+        /// answer will get one. A new push to talk starts a new queue.
+        func clear() { lock.withLock { waiting.removeAll(); pcm = Data(); keeping = false } }
         var copy: Data { lock.withLock { pcm } }
     }
 
@@ -940,6 +944,7 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
+                if l.label == "Paused" { talk.clear() }  // Stop (or a spoken "stop"): the brain cancelled the transcription
                 overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
                 events.label(l)
             }
@@ -1388,12 +1393,14 @@ public final class ClientSession {
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            talk.clear()
         }
     }
 
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        talk.clear()
     }
 
     /// Cancel pending work, release held input, tell the brain.
