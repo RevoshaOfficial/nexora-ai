@@ -50,11 +50,16 @@ import Testing
         }
     }
 
-    @Test func noFieldsLeavesTheFrameAsIs() {
-        let img = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 160, height: 120))
-        #expect(ScreenCapturer.redacted(img, fields: [], width: 160, height: 120, area: Self.area) === img)
-        let off = ScreenCapturer.redacted(img, fields: [CGRect(x: 0, y: 0, width: 10, height: 10)], width: 160, height: 120, area: Self.area)
-        #expect(off.extent == img.extent)
+    @Test func noFieldsLeavesTheFrameAsIs() throws {
+        let img = MaskTests.image(160, 120) { _, _ in 255 }
+        let ctx = CIContext()
+        let source = try #require(img.cgImage)
+        let original = ScreenCapturer.protectedImage(img, fields: [], windows: nil, width: 160, height: 120, area: Self.area, context: ctx)
+        #expect(original === source)
+        let off = try #require(ScreenCapturer.protectedImage(img, fields: [CGRect(x: 0, y: 0, width: 10, height: 10)],
+                                                             windows: nil, width: 160, height: 120, area: Self.area, context: ctx))
+        let jpeg = try #require(ScreenCapturer.jpeg(off, quality: 0.9))
+        #expect(MaskTests.luma(jpeg).px.allSatisfy { $0 > 240 })
     }
 
     @Test func heldFramesAreNotSentAndSayWhyOnce() throws {
