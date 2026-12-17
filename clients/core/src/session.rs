@@ -32,7 +32,8 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
-    /// Speak `say` replies through the speech backend (`--tts system|off`).
+    /// Speak `say` replies through the speech backend (`--tts off|system`);
+    /// off by default, matching the Mac app.
     pub speak: bool,
     /// The token the launcher started the brain with. Set: `start` sends
     /// the owner proof and fails unless the brain proves the same token, so
@@ -49,7 +50,7 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
-            speak: true,
+            speak: false,
             owner_token: None,
         }
     }

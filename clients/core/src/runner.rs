@@ -40,7 +40,8 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
-    /// `--tts system|off`: speak `say` replies (default) or keep them silent.
+    /// `--tts off|system`: keep `say` replies silent (default) or speak them
+    /// through the platform speech backend.
     pub tts: Tts,
 }
 
@@ -53,7 +54,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
-        tts: Tts::System,
+        tts: Tts::Off,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -70,7 +71,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 a.tts = match value()?.as_str() {
                     "system" => Tts::System,
                     "off" => Tts::Off,
-                    _ => return Err("--tts is system or off".into()),
+                    _ => return Err("--tts is off or system".into()),
                 }
             }
             "--help" | "-h" => return Err(USAGE.into()),
@@ -99,7 +100,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--tts system|off]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--tts off|system]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -685,8 +686,8 @@ mod tests {
     }
 
     #[test]
-    fn tts_defaults_to_system_and_off_turns_speech_off() {
-        assert_eq!(parse_args(&s(&[])).unwrap().tts, Tts::System);
+    fn tts_is_off_by_default_and_system_turns_speech_on() {
+        assert_eq!(parse_args(&s(&[])).unwrap().tts, Tts::Off);
         assert_eq!(parse_args(&s(&["--tts", "off"])).unwrap().tts, Tts::Off);
         assert_eq!(parse_args(&s(&["--tts", "system"])).unwrap().tts, Tts::System);
         assert!(parse_args(&s(&["--tts"])).is_err());

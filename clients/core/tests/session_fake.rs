@@ -998,8 +998,18 @@ fn background_off_target_window_refusals_get_distinct_local_hints() {
 }
 
 #[test]
-fn say_replies_are_spoken_unless_tts_is_off_and_escape_stops_speech() {
+fn say_replies_are_silent_by_default_and_spoken_with_tts_on() {
+    // Default (`--tts off`): answered on screen only, never sent to speech.
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    assert!(!c.cfg.speak);
+    brain.say(ev::SAY, json!({"text": "Silent reply"}));
+    c.pump(T).unwrap();
+    assert_eq!(c.said, ["Silent reply"]);
+    assert!(h.spoken.borrow().is_empty());
+
+    // `--tts system`: replies are spoken, and Esc twice or a new request stops.
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    c.cfg.speak = true;
     brain.say(ev::SAY, json!({"text": "Opening the page"}));
     c.pump(T).unwrap();
     brain.say(ev::SAY, json!({"text": "Done"}));
@@ -1015,14 +1025,6 @@ fn say_replies_are_spoken_unless_tts_is_off_and_escape_stops_speech() {
     assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
     assert_eq!(c.on_user_event(esc(1.3)).unwrap(), Decision::KillAll);
     assert_eq!(*h.speech_stops.borrow(), 2);
-
-    // `--tts off`: answered on screen only, never sent to the speech backend.
-    let (mut c, mut brain, h) = session(Mode::DryRun, false);
-    c.cfg.speak = false;
-    brain.say(ev::SAY, json!({"text": "Silent reply"}));
-    c.pump(T).unwrap();
-    assert_eq!(c.said, ["Silent reply"]);
-    assert!(h.spoken.borrow().is_empty());
 }
 
 #[test]
