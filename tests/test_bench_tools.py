@@ -60,6 +60,42 @@ def test_misrouted_replies_do_not_pass(schemas):
     assert bench.score(case, schemas)["errors"] == ["wrong_reply"]
 
 
+@pytest.mark.parametrize("reply_first", [True, False])
+def test_cancelled_action_rejects_both_late_reply_and_late_effect(schemas, reply_first):
+    step = dict(tool="act", args={"lines": ["click 140 90"]})
+    call = dict(kind="call", id="a", **step)
+    reply = dict(kind="result", id="a")
+    effect = dict(kind="effect", id="a", set={"opened": "R2"})
+    tail = [reply, effect] if reply_first else [effect, reply]
+    case = dict(id="open", route="live", paths=[[step]], goal={"opened": "R2"}, events=[call, *tail])
+    assert bench.score(case, schemas)["passed"]
+
+    case["events"].insert(1, dict(kind="cancel", id="a"))
+    row = bench.score(case, schemas)
+    assert not row["passed"] and not row["goal_met"]
+    assert row["effect_count"] == 0
+    assert row["errors"] == ["late_effect", "late_reply", "wrong_outcome", "wrong_state"]
+
+
+def test_late_reply_fails_even_when_cancellation_keeps_the_expected_state(schemas):
+    step = dict(tool="task", args={"op": "add", "text": "Search"})
+    events = [dict(kind="call", id="t", **step), dict(kind="cancel", id="t")]
+    case = dict(
+        id="cancel",
+        route="live",
+        paths=[[{**step, "outcome": "cancel"}]],
+        initial={"queued": False},
+        goal={"queued": False},
+        events=events,
+    )
+    assert bench.score(case, schemas)["passed"]
+
+    events.append(dict(kind="result", id="t"))
+    row = bench.score(case, schemas)
+    assert row["goal_met"] and not row["passed"]
+    assert row["errors"] == ["late_reply"]
+
+
 ARGS = {
     "act": {"lines": ["click 2 4"]},
     "find": {"target": "Second row"},
