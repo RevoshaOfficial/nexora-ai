@@ -728,3 +728,133 @@ def test_download_from_firefox(router, monkeypatch):
             assert not download.allowed(s)
 
     asyncio.run(asyncio.wait_for(go(), 5))
+
+
+@pytest.mark.parametrize("spoken", ["open dash blackboard", "Open-Blackboard!", "open — Black Board.", "open black-board"])
+def test_blackboard_dash_variants(router, spoken):
+    intent, route, _ = asyncio.run(router.route(spoken))
+    assert route == "Native" and intent.text == "https://blackboard.durham.ac.uk/"
+    assert router.expand("type " + spoken) == "type " + spoken
+    assert router.voice_action(router.expand(spoken + " and research laptops")) is None
+
+
+@pytest.mark.parametrize("spoken,kind", [
+    ("pause", "pause_media"), ("pause the music", "pause_media"), ("close the terminal", "close_window"),
+    ("close Kitty", "close_window"), ("Close this window.", "close_window"), ("turn down the volume", "press"),
+    ("turn the volume down!", "press")
+])
+def test_voice_controls(router, spoken, kind):
+    intent, route, _ = asyncio.run(router.route(spoken))
+    assert route == "Native" and intent.kind == kind
+    if kind == "press":
+        assert intent.keys == ("volumedown",)
+
+
+def test_early_transcription_is_discarded_after_a_pause():
+    from freefall.audio.early import EarlyTranscriber
+
+    async def go():
+        stt = SimpleNamespace(transcribe=AsyncMock(side_effect=["open", "open Blackboard"]))
+        early = EarlyTranscriber(stt, 24000, pause_ms=200)
+        early.endpoint(160, lambda: b"first")
+        assert early.stats.started == 0
+        early.endpoint(200, lambda: b"first")
+        await asyncio.sleep(0)
+        early.endpoint(0, lambda: b"resuming")
+        assert early.stats.discarded == 1
+        early.endpoint(200, lambda: b"both")
+        assert await early.take() == "open Blackboard"
+        assert stt.transcribe.await_args.args == (b"both", 24000)
+
+    asyncio.run(go())
+
+
+def test_music_is_not_speech_and_short_pauses_preserve_words():
+    from freefall.assistant.wake import Window
+
+    music = b"\x00\x18" * 960
+    speech = b"\x00\x28" * 960
+    vad = SimpleNamespace(reset=lambda: None, voiced=lambda chunk: chunk == speech)
+    detector = SimpleNamespace(reset=lambda: None, hit=lambda _: True, speech=vad)
+    window = Window(detector)
+    for i, chunk in enumerate([music] * 15 + [speech] * 5 + [music] * 11 + [speech] * 5 + [music] * 12):
+        assert window.feed(chunk, i * 0.04) is None
+    audio, first = window.feed(music, 2.0)
+    assert first and audio.count(speech) == 10
+
+
+@pytest.mark.parametrize("spoken,action", [("close this window", "front"), ("close the terminal", "kitty")])
+def test_thanks_cannot_approve_a_close(router, monkeypatch, spoken, action):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.windowActions")
+            await send(ws, "input.text.append", text=spoken)
+            q = await until(ws, "confirm.request")
+            assert q["window_action"] == action
+            await s.start("Thank you!", user=True)
+            assert "welcome" in (await until(ws, "live.transcript"))["text"]
+            assert not s.pending[q["confirm_id"]].done()
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["window_action"] == action and c["line"] == "press cmd+w"
+            await ack(ws, c)
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_voice_caption_and_privacy(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("dry-run") as (ws, s):
+            for spoken, caption in [("open dash Blackboard", "open dash Blackboard"), ("type secret", "Voice command")]:
+                await s.listen(b"", SimpleNamespace(take=AsyncMock(return_value=spoken)))
+                assert (await until(ws, "assistant.caption"))["heard"] == caption
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                await ack(ws, c)
+                await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_early_preview_never_executes_or_survives_resumed_speech(router, monkeypatch):
+    from freefall.assistant import wake
+    from freefall.audio.early import EarlyTranscriber
+
+    async def go():
+        session = SimpleNamespace(emit=AsyncMock(), cfg=None, platform="macos", start=AsyncMock())
+        hands = wake.HandsFree(session)
+        hands.window = SimpleNamespace(first=True)
+        monkeypatch.setattr(hands, "allowed", lambda: True)
+        monkeypatch.setattr(wake, "current", lambda *a: router)
+        hands.early = EarlyTranscriber(SimpleNamespace(transcribe=AsyncMock(return_value="Yo Chat, open Safari")), 24000)
+        task = hands.early.endpoint(260, lambda: b"speech")
+        await task
+        await hands._preview(task)
+        session.emit.assert_awaited_once_with("assistant.caption", heard="Yo Chat, open Safari", preview="yes")
+        hands.early.endpoint(0, lambda: b"more speech")
+        await hands._preview(task)
+        assert session.emit.await_count == 1
+        assert not session.start.called
+        assert await hands.early.take() is None
+
+    asyncio.run(go())
+
+
+def test_pause_and_volume_use_native_controls(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("dry-run") as (ws, s):
+            s.capabilities.add("assistant.windowActions")
+            await send(ws, "input.text.append", text="Chat, pause, turn the volume down.")
+            for action in ("pause", "volumedown"):
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["window_action"] == action
+                await ack(ws, cmd)
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 4))
