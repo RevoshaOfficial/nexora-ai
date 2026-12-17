@@ -265,3 +265,57 @@ on every pull request, with Python 3.13 as the host.
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 ```
+\n\n## Desktop companion and persistent Live voice
+
+The Start-menu entry opens a small always-on-top WPF orb. Click it (or
+ double-click the tray icon) to open the task panel. The panel has Preview,
+Allow & Run, Start listening, microphone mute, pause/resume, stop-task and
+stop-all controls.
+
+- **Preview** runs the Python agent in dry-run mode. It can inspect the screen
+  and plan actions, but does not inject mouse or keyboard input.
+- **Allow & Run** displays an explicit consent dialog for continuous microphone
+  capture, screen sharing and Drive-mode mouse/keyboard control. Only after
+  approval does the companion start the local brain and native Windows client.
+- **Start listening** starts one persistent Gemini Live session. It captures
+  the default microphone continuously, resamples to mono PCM16 at 24 kHz,
+  streams audio and screen frames to the configured Live provider, and plays
+  streamed PCM voice responses through the default Windows output device.
+  It does not require a push-to-talk key for each instruction.
+- **Mute mic** stops sending captured audio while keeping the session alive.
+  **Pause/Resume** sends a pause/resume instruction to the active Live agent;
+  **Stop task** asks it to stop the current objective; **Stop all** ends the
+  Live session and releases held input. Press Esc twice for the emergency
+  stop. Physical mouse/keyboard input is monitored by the existing Windows
+  hooks and interrupts conflicting actions.
+- The activity area displays Live state changes, recognized user speech,
+  assistant transcripts, action labels, errors and recovery messages. Typed
+  follow-up instructions are sent into the active Live session rather than
+  starting a disconnected task.
+
+The companion starts `freefall-brain.cmd` in the background if the loopback
+brain is not already listening on port 8765. The native client connects to
+`ws://127.0.0.1:8765/v1/session`; planner, decision and Live model identifiers
+are read by the Python brain from the existing environment configuration.
+The companion never prints or copies API keys. In a source checkout it uses
+`.venv\Scripts\python.exe`, the repository `.env`, and
+`clients\target\release\freefall-windows.exe`. In the MSI it uses the bundled
+isolated Python, `bin\freefall-windows.exe`, and the optional
+`%APPDATA%\Freefall\.env` file.
+
+The Windows audio backend is CPAL/WASAPI. It uses the default Windows input
+and output devices, bounded audio queues, PCM16 conversion and resampling.
+If Windows microphone privacy settings or device access block capture, the
+Live session exits with an explicit device error; no fake audio is substituted.
+Use `--silent` to run without speaker playback. The `--live-session` CLI flag
+requires real backends, and Drive mode additionally requires the explicit
+`--drive-consent` flag; the companion supplies that flag only after its consent
+dialog.
+
+The protocol core now decodes Live state/transcript/activity events, streams
+PCM microphone frames, queues streamed voice output, and has deterministic
+in-memory regression tests. The Windows audio conversion and CLI safety gates
+also have unit tests. These tests do not replace the real acceptance checks:
+actual speech recognition and spoken response, multi-step Jupyter operation,
+manual takeover, and the installed MSI still need to be exercised on the
+user's Windows desktop with the configured Gemini account and microphone.

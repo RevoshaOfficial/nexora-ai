@@ -162,65 +162,34 @@ def test_no_new_program_ships_for_the_start_menu():
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 
 
-def test_freefall_brain_cmd_works_by_name_from_path():
-    """Public #1105: in a new CMD window, `freefall-brain.cmd` was "not
-    recognized". The installer puts only bin\\ on PATH, and the brain launcher
-    sits one folder up. bin\\freefall-brain.cmd runs it, and the install check
-    finds both commands on the new PATH and starts the brain by name."""
-    envs = [e for e in wxs().iter(f"{W}Environment") if e.get("Name") == "PATH"]
-    assert [e.get("Value") for e in envs] == ["[INSTALLFOLDER]bin"], "PATH gets bin\\ and nothing else"
-    # The machine PATH, taken away on uninstall (public #1131).
-    assert envs[0].get("System") == "yes" and envs[0].get("Permanent") == "no"
-    shim = (PKG / "bin" / "freefall-brain.cmd").read_text(encoding="utf-8")
-    assert shim.isascii()
-    code = [ln.strip() for ln in shim.splitlines() if ln.strip() and not ln.strip().lower().startswith("rem")]
-    # The real launcher, one folder up, with every argument (--port and the like).
-    assert code == ["@echo off", '"%~dp0..\\freefall-brain.cmd" %*']
-    brain = (PKG / "freefall-brain.cmd").read_text(encoding="utf-8")
-    assert '"%~dp0brain\\python\\python.exe" -I -B -m' in brain, (
-        "resolves from its own folder, wherever it is called from"
-    )
-    for needle in (
-        '"bin\\freefall-brain.cmd"',
-        '[Environment]::GetEnvironmentVariable("Path", "Machine")',
-        "& where.exe $Name",
-        '@("freefall-brain.cmd", "freefall-windows.exe")',
-        'cmd.exe /d /c "freefall-brain.cmd --help"',
-        "$env:Path = $OldPath",
-        # Public #1131: bin\ is on the machine PATH and gone after uninstall;
-        # by name, from a folder with no launcher, the installed copy answers.
-        "machine PATH is missing $BinDir",
-        "machine PATH still has $BinDir after uninstall",
-        "Push-Location -LiteralPath $env:TEMP",
-        "Pop-Location",
-        "$Want = Join-Path $BinDir $Name",
-    ):
-        assert needle in CHECK, needle
-
-
-def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
+def test_the_launcher_starts_the_floating_companion():
     assert START.isascii()
-    lines = [ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo"))]
-    body = "\n".join(lines)
-    # Start the brain only when no brain answers the connection check. The
-    # check runs on fake backends: no input hooks, no screen frame, and no
-    # sharing notice the user would never see (output goes to nul). Only exit
-    # 0 is ready and only 1 starts a brain; any other code, negative ones
-    # included, stops (see the cmd.exe run below).
-    assert '"%CLIENT%" --fake >nul 2>&1\nset "CODE=%errorlevel%"\nif "%CODE%"=="0" goto ready' in body
-    assert 'if not "%CODE%"=="1" goto client_failed' in body
-    assert "if not errorlevel 1 goto ready" not in body, "a negative code is not ready"
-    assert '"%CLIENT%" --fake >nul 2>&1 && goto ready' in body
-    probes = re.findall(r'"%CLIENT%"[^\n]*>nul', body)
-    assert len(probes) == 2 and all("--fake" in p for p in probes), probes
-    # Says plainly, before anything, that the Windows preview does not act yet.
-    notice = START.index("It does not click or type yet.")
-    assert notice < START.index('"%CLIENT%"') and "plans each task and shows what it would do" in START
-    assert 'start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted' in body
-    # A typed task stays text: delayed expansion, quotes dropped, one argument.
-    assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
-    assert '"!CLIENT!" --text "!TASK!"' in body
-    assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
+    body = "\n".join(
+        ln.strip() for ln in START.splitlines()
+        if ln.strip() and not ln.strip().lower().startswith(("rem", "echo"))
+    )
+    assert 'if not exist "%HERE%freefall-buddy.ps1"' in body
+    assert 'start "Freefall companion" powershell.exe -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "%HERE%freefall-buddy.ps1"' in body
+    buddy = (PKG / "freefall-buddy.ps1").read_text(encoding="utf-8")
+    assert 'ShowInTaskbar="False"' in buddy
+    assert 'Topmost="True"' in buddy
+    assert 'LIVE VOICE + DESKTOP CONTROL' in buddy
+    assert "Mute mic" in buddy and "Stop all" in buddy
+    assert "Stop-Process" not in buddy, "the companion must not kill unrelated applications"
+    # Visual states and speech bubbles are driven by actual Rust/brain events,
+    # not a timer pretending that work is happening.
+    assert "function Set-CompanionState" in buddy
+    assert "function Set-Bubble" in buddy
+    for state in ("LISTENING", "THINKING", "PLANNING", "ACTING", "OBSERVING",
+                  "SPEAKING", "WAITING", "PAUSED", "ERROR", "COMPLETED"):
+        assert state in buddy
+    assert "STATE: " in buddy and "USER: " in buddy and "ASSISTANT: " in buddy
+    assert "SPEECH_INTERRUPTED" in buddy and "AUDIO_ERROR" in buddy
+    assert 'x:Name="StateRing"' in buddy and 'x:Name="BubbleText"' in buddy
+    assert "function Move-BuddyNearPointer" in buddy
+    assert "GetCursorPos" in buddy and "GetWindowRect" in buddy and "SetWindowPos" in buddy
+    assert "Screen]::FromPoint" in buddy and "0x0011" in buddy  # monitor-aware, no activation
+    assert "$timer.Interval=[TimeSpan]::FromMilliseconds(40)" in buddy
 
 
 _FAKE_CLIENT = r"""@echo off

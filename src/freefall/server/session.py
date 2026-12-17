@@ -31,6 +31,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
+from ..decide.base import addressed_to_agent
 from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
@@ -659,6 +660,25 @@ class Session:
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
+            # Reuse the transcript event consumed by the floating desktop UI;
+            # text-only voice mode never starts a Live voice model.
+            # Fast decision-model gate: ignore incidental speech from videos,
+            # TV, music or nearby conversations before invoking the planner.
+            try:
+                decisions = await get_decider(self.cfg.decider, self.cfg).decide(
+                    [addressed_to_agent()], text=text
+                )
+                addressed = bool(
+                    decisions
+                    and decisions[0].probability is not None
+                    and decisions[0].probability >= 0.7
+                )
+            except Exception:
+                addressed = False
+            if not addressed:
+                await self.label("Listening")
+                return
+            await self.emit("live.transcript", role="user", text=text, final=True)
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while

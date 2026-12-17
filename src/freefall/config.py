@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from dotenv import load_dotenv
+
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],
@@ -495,6 +497,15 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _load_local_dotenv() -> None:
+    """Load only the .env explicitly selected by the Windows launcher."""
+    explicit = os.environ.get("FREEFALL_ENV_FILE")
+    if explicit:
+        load_dotenv(Path(explicit).expanduser(), override=False)
+
+
+def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
+    _load_local_dotenv()
 # Vendors that route to another company's model: the company is the model's
 # prefix ("openrouter:google/..." goes to Google, "openrouter:anthropic/..."
 # to Anthropic), so the vendor alone does not say who gets the screen.

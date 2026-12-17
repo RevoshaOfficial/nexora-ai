@@ -4,6 +4,11 @@
 //! (127.0.0.1, ::1 or localhost). A remote brain over `wss://` is a later,
 //! opt-in step.
 
+use std::io::ErrorKind;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel, sync_channel};
@@ -20,9 +25,15 @@ pub enum Incoming {
     Closed,
 }
 
+pub type BinarySender = Arc<dyn Fn(Vec<u8>) -> Result<(), String> + Send + Sync>;
+
 pub trait Transport {
     fn send_text(&mut self, text: String) -> Result<(), String>;
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String>;
+    /// Thread-safe sender for continuous media while commands execute.
+    fn binary_sender(&self) -> Option<BinarySender> {
+        None
+    }
     /// None when nothing arrived within `timeout`.
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String>;
     /// The reason the brain gave when it closed the connection, if any.
@@ -243,17 +254,39 @@ impl WsTransport {
 
 impl Transport for WsTransport {
     fn send_text(&mut self, text: String) -> Result<(), String> {
-        self.ws.send(Message::text(text)).map_err(|e| e.to_string())
+        self.ws
+            .lock()
+            .map_err(|_| "brain transport lock poisoned")?
+            .send(Message::text(text))
+            .map_err(|e| e.to_string())
     }
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.ws.send(Message::binary(bytes)).map_err(|e| e.to_string())
+        self.ws
+            .lock()
+            .map_err(|_| "brain transport lock poisoned")?
+            .send(Message::binary(bytes))
+            .map_err(|e| e.to_string())
+    }
+    fn binary_sender(&self) -> Option<BinarySender> {
+        let shared = Arc::clone(&self.ws);
+        Some(Arc::new(move |bytes| {
+            shared
+                .lock()
+                .map_err(|_| "brain transport lock poisoned")?
+                .send(Message::binary(bytes))
+                .map_err(|e| e.to_string())
+        }))
     }
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
+        let mut ws = self.ws.lock().map_err(|_| "brain transport lock poisoned")?;
+        ws.get_mut()
+            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+            .map_err(|e| e.to_string())?;
         // At least 1 ms, as when recv waited with SO_RCVTIMEO: bytes the brain
         // already sent still get read by a zero-timeout recv.
         let deadline = deadline_after(timeout.max(Duration::from_millis(1)));
         loop {
-            return match self.ws.read() {
+            return match ws.read() {
                 Ok(Message::Text(t)) => Ok(Some(Incoming::Text(t.as_str().to_string()))),
                 Ok(Message::Binary(b)) => Ok(Some(Incoming::Binary(b.to_vec()))),
                 Ok(Message::Close(frame)) => {

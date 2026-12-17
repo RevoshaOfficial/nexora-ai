@@ -3,6 +3,7 @@
 Specs:
   local                          offline heuristics (default, no network)
   openai:gpt-6-luna              OpenAI Decisions API
+  gemini:gemini-decision-2       Gemini Decisions API
   gemini-decision[:<model>]      Google Gemini Decisions API (gemini-decision-2
                                  by default, or gemini-decision-1); also
                                  spelled gemini:gemini-decision-2
@@ -31,11 +32,11 @@ DECIDERS: dict[str, str] = {
     "none": "local",
     "fake": "fake",
     "openai": "openai_decisions",
+    "gemini": "gemini_decisions",
     "openai-decisions": "openai_decisions",
     "decisions": "openai_decisions",
     "gemini-decision": "gemini_decisions",
     # gemini:gemini-decision-2, spelled like openai:gpt-6-luna (public #1564, VIKSIT-GARG).
-    "gemini": "gemini_decisions",
     "structured": "structured",
     "jev": "jev",
     "typesafe": "jev",

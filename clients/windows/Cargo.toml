@@ -24,6 +24,9 @@ freefall-client-core.workspace = true
 # holds every transitive crate with its checksum). Only the features used.
 # Checked: 0.62.2, published 2025-10-06 by Microsoft (microsoft/windows-rs),
 # MIT OR Apache-2.0, no build script in `windows` itself.
+[target.'cfg(windows)'.dependencies.cpal]
+version = "=0.16.0"
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "=0.62.2"
 features = [

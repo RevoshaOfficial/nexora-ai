@@ -494,11 +494,18 @@ _CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
 
 def windows_deny(text: str) -> bool:
     """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
-    escapes, as the Unix check drops a backslash before a letter, and the
-    same without invisible marks (_windows_search); or main's start-anywhere
-    reading (WINDOWS_DENY_TEXT_ANYWHERE) unless start sits in prose."""
-    return _windows_search(WINDOWS_DENY_TEXT, text) or (
+    escapes, as the Unix check drops a backslash before a letter, and also
+    checks invisible marks and start-anywhere command readings unless they
+    occur in prose."""
+    denied = _windows_search(WINDOWS_DENY_TEXT, text) or (
         _windows_search(WINDOWS_DENY_TEXT_ANYWHERE, text) and not prose_start(text)
+    )
+    if denied:
+        return True
+    # cmd.exe consumes caret escapes; preserve the Windows-specific check
+    # after the shared invisible-mark and prose-aware checks.
+    return "^" in text and bool(
+        WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text)))
     )
 
 
@@ -2112,7 +2119,8 @@ async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
         async with asyncio.timeout(60):
             # Keys typed before the prompt opened are discarded; a failed
             # discard raises, so it counts as no.
-            answer = await asyncio.to_thread(ask_line, prompt)
+            print(prompt, flush=True)
+            answer = await asyncio.to_thread(ask_line, "")
     except Exception:
         return False
     return answer.strip().lower() in {"y", "yes"}

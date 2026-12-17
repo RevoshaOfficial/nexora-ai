@@ -126,3 +126,13 @@ def test_drag_rejects_ungrounded_destination_coordinates():
             await s.live_stop()
 
     asyncio.run(run())
+
+def test_live_prompt_is_quiet_for_actions_and_asks_when_targets_are_missing():
+    from freefall.live.agent import LIVE_PROMPT
+
+    assert 'execute the action silently' in LIVE_PROMPT
+    assert 'Do not narrate' in LIVE_PROMPT
+    assert 'Never start talking merely because the screen changed' in LIVE_PROMPT
+    assert 'ask the user one concise question' in LIVE_PROMPT
+    assert 'never click a guessed target' in LIVE_PROMPT
+    assert 'respond naturally and briefly using Gemini Live voice' in LIVE_PROMPT

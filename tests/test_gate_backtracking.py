@@ -161,4 +161,7 @@ def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
 
 
 if __name__ == "__main__":
+    # The adversarial fixture includes Unicode; keep the child-process
+    # progress stream UTF-8 on Windows consoles and redirected pipes.
+    sys.stdout.reconfigure(encoding="utf-8")
     _sweep(lambda line: print(line, flush=True))

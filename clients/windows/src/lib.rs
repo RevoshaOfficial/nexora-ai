@@ -20,11 +20,15 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+#[cfg(windows)]
+pub mod audio;
 pub mod background;
 pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+#[cfg(windows)]
+mod live;
 pub mod uia;
 pub mod winlist;
 
@@ -75,7 +79,12 @@ pub fn main() -> i32 {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
     } else {
-        run_real(&a, print)
+        if a.live_session {
+            eprintln!("{}", disclosure(&a));
+            live::run(&a, print)
+        } else {
+            run_real(&a, print)
+        }
     };
     runner::exit_code(result)
 }

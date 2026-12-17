@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "freefall"
 version = "0.3.0"
-description = "Open-source, model-agnostic voice-and-screen computer-use agent for macOS, with an experimental Windows CLI"
+description = "Open-source, model-agnostic voice-and-screen computer-use agent for macOS, with a Windows desktop companion"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
@@ -63,6 +63,8 @@ dependencies = [
   "msgpack==1.2.4",
   "pillow==13.0.0",
   "mss==10.2.0",
+  # Windows ships the microphone backend in the MSI; macOS source installs use the voice extra.
+  "sounddevice==0.5.6; sys_platform == 'win32'",
   "pyobjc-core==13.1; sys_platform == 'darwin'",
   "pyobjc-framework-Cocoa==13.1; sys_platform == 'darwin'",
   "pyobjc-framework-Quartz==13.1; sys_platform == 'darwin'",

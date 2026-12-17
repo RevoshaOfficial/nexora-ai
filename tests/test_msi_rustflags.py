@@ -18,6 +18,10 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     script = tmp_path / SCRIPT
     script.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
+    shutil.copyfile(
+        Path(__file__).resolve().parents[1] / "clients/windows/packaging/freefall-buddy.ps1",
+        script.parent / "freefall-buddy.ps1",
+    )
     client = tmp_path / "clients/target/release/freefall-windows.exe"
     client.parent.mkdir(parents=True)
     client.write_bytes(b"fixture")
