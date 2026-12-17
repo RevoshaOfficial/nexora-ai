@@ -29,6 +29,7 @@ from .. import draw
 from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..ocr import same_screen
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -621,12 +622,14 @@ class LiveAgent:
         )
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
-        """Replace @"target" / @tN with coordinates. Returns (line, error)."""
+    async def _resolve_line(self, line: str) -> tuple[str | None, str | None, Found | None]:
+        """Replace @"target" / @tN with coordinates. Return the resolved line, an error or its OCR target."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
-        if verb in REF_VERBS and REF.search(resolved):
+        ocr = None
+        can_use_ocr = verb in {"click", "double"}
+        if m_verb is not None and verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
             target_at = len(line) - len(line[m_verb.end() :].lstrip())
@@ -636,24 +639,35 @@ class LiveAgent:
                 parts.append(resolved[pos : m.start()])
                 desc = m.group(1) or m.group(2)
                 if desc:
-                    f = await self.resolver.find(desc)
+                    f = await self.resolver.find(desc, use_text=can_use_ocr)
                     if f is None:
-                        return None, f"could not find {desc!r} on screen"
-                    self._ref(f)
+                        return None, f"could not find {desc!r} on screen", None
+                    if f.ocr_frame is None:
+                        self._ref(f)
                 else:
                     f = self.refs.get(m.group(3))
                     if f is None:
-                        return None, f"unknown ref {m.group(3)}"
+                        return None, f"unknown ref {m.group(3)}", None
+                if f.ocr_frame is not None:
+                    if not can_use_ocr:
+                        return None, "a screen text ref can only be used for a click", None
+                    ocr = f
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
             resolved = "".join(parts)
         frame = self.s.ring.newest()
+        if ocr is not None and ocr.ocr_frame is not None and not same_screen(ocr.ocr_frame(), frame):
+            return None, "the screen changed; find the label again", None
         p = parse_line(resolved, width=frame.width if frame else None, height=frame.height if frame else None)
         if isinstance(p, Rejected):
-            return None, f"bad line {line!r}: {p.reason}"
+            return None, f"bad line {line!r}: {p.reason}", None
         if p is None:
-            return None, f"not a command: {line!r}"
+            return None, f"not a command: {line!r}", None
+        if ocr is not None:
+            if p.verb not in {"click", "double"} or (p.args.get("x"), p.args.get("y")) != (ocr.x, ocr.y):
+                return None, "the click must use the screen text ref as its target", None
+            return resolved, None, ocr
         if p.verb in POINTER:
             pts = (
                 [(p.args["x1"], p.args["y1"]), (p.args["x2"], p.args["y2"])]
@@ -662,11 +676,12 @@ class LiveAgent:
             )
             for x, y in pts:
                 near = any(
-                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
+                    f.ocr_frame is None and abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
+                    for f in self.refs.values()
                 )
                 if not near:
-                    return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
-        return resolved, None
+                    return None, f'{line!r}: use @"description" or a find ref, not raw coordinates', None
+        return resolved, None, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         if isinstance(lines, str):
@@ -695,10 +710,15 @@ class LiveAgent:
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
                 for line in batch:
-                    resolved, err = await self._resolve_line(line.strip())
+                    resolved, err, ocr = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
-                    out = await self.s.live_act([resolved])
+                    if ocr is not None:
+                        frame = self.s.ring.newest()
+                        assert frame is not None  # _resolve_line checked the current frame
+                        out = await self.s.live_act([resolved], ocr_target=(frame, ocr.label))
+                    else:
+                        out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
