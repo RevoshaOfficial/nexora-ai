@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/yo-chat.svg" width="100%" alt="Yo Chat — Voice control for your Mac">
+  <img src="assets/yo-chat.svg" width="100%" alt="LostMe · Yo Chat — Your very own Jarvis">
 </p>
 
 <p align="center">
