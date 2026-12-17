@@ -165,7 +165,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | song | sequence | close_claude
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -173,6 +173,7 @@ class Intent:
     button: str = "left"
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
+    steps: tuple[Intent, ...] = ()
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
 
@@ -395,7 +396,11 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["press " + "+".join(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
-    if k == "open":
+    if k == "sequence":
+        return [line for step in intent.steps for line in plan(step, width, height, pointer)]
+    if k == "close_claude":
+        return ["press cmd+w"]
+    if k in ("open", "song"):
         if error := link_error(intent.text):
             raise InstantError(error)
         if len(intent.text) > MAX_LINK_CHARS:

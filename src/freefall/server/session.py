@@ -1,6 +1,7 @@
 """One app, one task store and at most one acting turn at a time."""
 
 import asyncio
+from pathlib import Path
 import json
 import math
 import os
@@ -1145,9 +1146,19 @@ class Session:
                 intent = instant.match(text, **context)
             if intent is not None:
                 if route:
+                    if intent.kind == "close_claude" and ("assistant.closeClaude" not in self.capabilities or self.local or self.target_app):
+                        await self.assistant_notice("Close Claude needs the updated Mac app in full-screen sharing mode.")
+                        return
+                    for step in intent.steps or (intent,):
+                        if step.kind == "song":
+                            song = Path(step.text)
+                            if song.is_symlink() or not song.is_file():
+                                await self.assistant_notice("Song unavailable · check your music folder")
+                                return
                     target = router.target(intent)
+                    verb = {"close_claude": "Closing", "song": "Playing"}.get(intent.kind, "Opening")
                     detail = (
-                        f"Opening {target}…"
+                        f"{verb} {target}…"
                         if target and (mode or self.mode) in ("drive", "background")
                         else f"{route} · {intent.kind}"
                     )
@@ -1359,6 +1370,7 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "claude_window_unavailable": "no accessible Claude window to close",
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",
@@ -1412,7 +1424,13 @@ class Session:
                     lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 if route:
                     b.assistant_router = assistant.current(self.cfg, self.platform)
-                await b.raw(lines)
+                if intent.kind == "close_claude":
+                    b.executor.close_claude = True
+                    b.gate.close_claude = True
+                if intent.steps:
+                    await b.raw(lines, stop_on_error=True)
+                else:
+                    await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
@@ -1469,7 +1487,7 @@ class Session:
                     )
                 if status == "done" and self.mode in ("drive", "background") and (target := router.target(intent)):
                     await self.assistant_notice(
-                        f"Opened {target}" + (" in the background" if self.mode == "background" else "")
+                        ({"close_claude": "Closed ", "song": "Opened song · ", "sequence": "Done · "}.get(intent.kind, "Opened ") + target) + (" in the background" if self.mode == "background" else "")
                     )
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())

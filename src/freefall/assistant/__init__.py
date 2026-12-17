@@ -56,10 +56,17 @@ class Router:
     phrases: dict
     folders: dict
     websites: dict
+    songs: dict = field(default_factory=dict)
     # Only successful mappings to registered apps. No audio, raw text, coordinates or planner results.
     cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
 
     def target(self, intent):
+        if intent.kind == "song":
+            return next((key.title() for key, path in self.songs.items() if path == intent.text), None)
+        if intent.kind == "sequence":
+            return " + ".join(self.target(step) for step in intent.steps)
+        if intent.kind == "close_claude":
+            return "Claude window"
         if intent.kind != "open":
             return None
         for name, url in self.websites.items():
@@ -183,9 +190,39 @@ class Router:
             pass
         return None
 
+    def shortcut(self, request):
+        if m := re.fullmatch(r"play\s+(.+?)[.!?]*", request, re.I):
+            if song := self.songs.get(norm(m[1])):
+                return instant.Intent("song", text=song)
+        if m := re.fullmatch(r"open (.+?)[.!?]*", request, re.I):
+            key = norm(m[1])
+            dest = self.names.get(key) or self.websites.get(key) or self.folders.get(key)
+            if dest:
+                return instant.Intent("open", text=dest)
+        return None
+
+    def voice_action(self, request):
+        if re.fullmatch(r"(?:please )?close[\s-]+(?:claude|claud|clawed|cord|clude)[.!?]*", request, re.I):
+            if self.names.get("claude") == "Claude":
+                return instant.Intent("close_claude")
+        if action := self.shortcut(request):
+            return action
+        # Never split dictation, unknown clauses or a registered title containing "and".
+        if not re.match(r"(?:open|launch|play|bring up|pull up|switch to)\b", request, re.I):
+            return None
+        parts = re.split(r",?\s+and(?:\s+then)?\s+", request, flags=re.I)
+        if len(parts) == 2 and all(p.strip() for p in parts):
+            steps = tuple(self.shortcut(self.expand(part.strip())) for part in parts)
+            if all(steps):
+                return instant.Intent("sequence", steps=steps)
+        return None
+
     async def route(self, text, *, table=None, local_ready=True, **context):
         started = time.monotonic()
         request = self.expand(text)
+        if request.isprintable() and (action := self.voice_action(request)):
+            self.record("Native", routing_ms=round((time.monotonic() - started) * 1000, 2))
+            return action, "Native", request
         intent = instant.match(request, **context)
         if intent and intent.kind == "open":
             name = intent.text.casefold()
@@ -308,6 +345,17 @@ def load(root):
         norm(url)
         if not url.startswith("https://") or instant.instant_link(url) != url or len(url) > 200:
             raise ValueError("Expected an HTTPS link")
+    songs = aliases.get("songs", {})
+    if not isinstance(songs, dict) or (songs and "music" not in folders):
+        raise ValueError("songs needs a music folder and a title-to-filename object")
+    tracks = {}
+    for title, filename in songs.items():
+        key = norm(title)
+        norm(filename)
+        if (not key or key in tracks or Path(filename).name != filename
+                or Path(filename).suffix.lower() not in {".mp3", ".m4a", ".wav", ".flac", ".aac", ".aiff", ".ogg"}):
+            raise ValueError("Use a unique song title and a plain audio filename")
+        tracks[key] = str(Path(folders["music"]).expanduser() / filename)
     return Router(
         settings,
         prefixes,
@@ -315,6 +363,7 @@ def load(root):
         phrases,
         {norm(k): v for k, v in folders.items()},
         {norm(k): v for k, v in sites.items()},
+        tracks,
     )
 
 
@@ -379,6 +428,13 @@ async def cli_route(router, text, brain, executor):
     if front and (pid := front.front_pid()):
         app = front.app_name(pid)
     intent, route, text = await router.route(text, app=app, platform="macos")
+    if intent and intent.kind in ("sequence", "close_claude"):
+        raise instant.InstantError("Use the Mac app for paired commands or closing Claude.")
+    if intent and intent.kind == "song":
+        song = Path(intent.text)
+        if song.is_symlink() or not song.is_file():
+            raise instant.InstantError("Song unavailable in the music folder")
+        executor.direct_open = (intent.text, song)
     if intent and intent.kind == "open":
         target = native_target(router, intent.text)
         if target:

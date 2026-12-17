@@ -83,7 +83,8 @@ struct SettingsView: View {
                     }
                     Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
                 }
-                Toggle("Show the buddy", isOn: $state.showBuddy)
+                Toggle("Show pixel cursor", isOn: $state.showBuddy)
+                    .help("Progress, captions and confirmations stay visible even when the cursor is hidden.")
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
             Section(header: FormHeader("Drawing on screen")) {

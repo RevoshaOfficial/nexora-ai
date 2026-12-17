@@ -92,13 +92,15 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
-            if model.visible && onThisScreen {
-                BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
-                          burst: model.burstStart.map { pose.time - $0 })
-                    .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-                    .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-                    .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
-                    .allowsHitTesting(false)
+            if onThisScreen {
+                if model.visible {
+                    BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
+                              burst: model.burstStart.map { pose.time - $0 })
+                        .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
+                        .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
+                        .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
+                        .allowsHitTesting(false)
+                }
                 if let b = model.bubble {
                     let flip = center.x + 24 + 240 > size.width
                     let w: CGFloat = 264, h: CGFloat = 140
@@ -106,7 +108,7 @@ struct OverlayRootView: View {
                     let x = flip ? center.x - 16 - w / 2 : center.x + 16 + w / 2
                     SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip)
                         .frame(width: w, height: h, alignment: flip ? .trailing : .leading)
-                        .position(x: x, y: center.y)
+                        .position(x: x, y: min(max(center.y, 75), size.height - 75))
                         .allowsHitTesting(false)
                 }
                 // Pill: centred on the body centre, its centre 22 pt + half height below it.
@@ -115,7 +117,8 @@ struct OverlayRootView: View {
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
                     .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+                    .position(x: min(max(center.x, 155), size.width - 155),
+                              y: min(max(center.y + Theme.Buddy.pillGap + 15, 40), size.height - 35))
             }
         }
         .coordinateSpace(name: "overlay")
@@ -212,7 +215,7 @@ struct PillContent: View {
             } else if model.state != .idle && !model.labelText.isEmpty {
                 LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
                     .background {
-                        if let id = model.shadowID, model.visible {
+                        if let id = model.shadowID {
                             ShadowDrawProbe(request: id).allowsHitTesting(false)
                         }
                     }

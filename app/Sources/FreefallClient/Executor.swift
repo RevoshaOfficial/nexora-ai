@@ -678,6 +678,40 @@ public final class Executor {
         return ExecOutcome(ok: true, via: "ax-confirm", postedAt: t, observed: f.summary, planned: planned)
     }
 
+    // The brain still gates cmd+w. Never send a global keystroke after confirmation.
+    func closeClaude(_ command: Command) -> ExecOutcome {
+        let refused = ExecOutcome(ok: false, error: "claude_window_unavailable", via: "none")
+        guard case .press(let keys) = command, keys == ["cmd", "w"],
+              mode != .guide, held.isEmpty, targetApp == nil else { return refused }
+        if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run") }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop")
+        guard apps.count == 1, let app = apps.first else { return refused }
+        let node = AXNode.application(pid: app.processIdentifier)
+        guard let window = node.node(kAXFocusedWindowAttribute) ?? node.node(kAXMainWindowAttribute),
+              let button = window.node(kAXCloseButtonAttribute), button.pid == app.processIdentifier,
+              !app.isTerminated, button.enabled, button.perform(kAXPressAction) else { return refused }
+        return ExecOutcome(ok: true, via: "ax-close", postedAt: clock.now())
+    }
+
+    // Only explicitly named audio files in the configured music directory can use Launch Services.
+    static func songURL(_ name: String, config: URL) -> URL? {
+        struct Aliases: Decodable {
+            let folders: [String: String]
+            let songs: [String: String]
+        }
+        guard ["mp3", "m4a", "wav", "flac", "aac", "aiff", "ogg"].contains((name as NSString).pathExtension.lowercased()),
+              let data = try? Data(contentsOf: config),
+              let aliases = try? JSONDecoder().decode(Aliases.self, from: data),
+              let music = aliases.folders["music"], music.hasPrefix("/") || music.hasPrefix("~/") else { return nil }
+        let root = URL(fileURLWithPath: (music as NSString).expandingTildeInPath, isDirectory: true)
+        let file = URL(fileURLWithPath: name)
+        guard aliases.songs.values.contains(file.lastPathComponent),
+              root.appendingPathComponent(file.lastPathComponent).path == name,
+              let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              info.isRegularFile == true, info.isSymbolicLink == false else { return nil }
+        return file
+    }
+
     // MARK: - open "name"
 
     /// Name -> app or folder on this Mac (OpenTarget), else a running app by
@@ -778,6 +812,10 @@ public final class Executor {
                     browser = firefox
                 }
                 target = .link(url: url, browser: browser)
+            } else if assistantFirefox, let song = Self.songURL(name, config: Bundle.main.bundleURL
+                .deletingLastPathComponent().appendingPathComponent("config/aliases.json")) {
+                guard targetApp == nil else { return fail("off_target_app") }
+                target = .link(url: song, browser: nil)
             } else {
                 guard let resolved = resolveOpen(name) else { return fail("open_not_found") }
                 target = resolved
@@ -790,7 +828,7 @@ public final class Executor {
         let kind: String
         switch target {
         case .link(let url, _):
-            kind = url.scheme?.lowercased() == "mailto" ? "draft" : "url"
+            kind = url.isFileURL ? "audio" : (url.scheme?.lowercased() == "mailto" ? "draft" : "url")
         case .app(let path):
             kind = "app"
             if !isTargetApp(path) { return fail("off_target_app") }

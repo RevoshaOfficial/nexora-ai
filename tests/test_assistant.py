@@ -528,3 +528,66 @@ def test_new_keyword_prefix(router):
 
     assert interpret(router, "Hey Chat, open Gmail", True) == "command"
     assert interpret(router, "Hey, Chat.", True) == "awake"
+
+
+@pytest.mark.parametrize("phrase", ["close-cord!", "Close-clude!", "close Claude", "close clawed."])
+def test_claude_window(router, phrase):
+    intent, route, _ = asyncio.run(router.route(phrase))
+    assert route == "Native" and intent.kind == "close_claude"
+    assert instant.plan(intent, 100, 100, None) == ["press cmd+w"]
+
+
+@pytest.mark.parametrize("first_ok", [True, False])
+def test_music_pair(router, monkeypatch, first_ok):
+    path = assistant.ROOT / "config/aliases.json"
+    cfg = json.loads(path.read_text())
+    song = assistant.ROOT / "Olivia Rodrigo - the cure Official Music Video.mp3"
+    song.touch()
+    cfg["folders"]["music"] = str(song.parent)
+    cfg["songs"] = {"the cure": song.name}
+    path.write_text(json.dumps(cfg))
+    r = assistant.load(assistant.ROOT)
+    monkeypatch.setattr(assistant, "current", lambda *a: r)
+    assert asyncio.run(r.route("Play the cure!"))[0].text == str(song)
+    assert asyncio.run(r.route("open Claude and research cars"))[1] == "Spark"
+    dictated = asyncio.run(r.route("type open Claude and play the cure"))[0]
+    assert dictated is None or dictated.kind == "type"
+
+    async def go():
+        async with client("drive") as (ws, s):
+            await send(ws, "input.text.append", text="Yo Chat, open Claude, and play the cure.")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'open "Claude"'
+            await ack(ws, first, ok=first_ok, error=None if first_ok else "open_failed")
+            if first_ok:
+                second = (await until(ws, "computer.commands"))["cmds"][0]
+                assert second["line"] == f'open "{song}"'
+                await ack(ws, second)
+                assert "The Cure" in (await until(ws, "live.transcript"))["text"]
+            else:
+                await until(ws, "error", code="instant")
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 4))
+    cfg["songs"]["the cure"] = "../wrong.mp3"
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError):
+        assistant.load(assistant.ROOT)
+
+
+def test_claude_close_is_confirmed_and_scoped(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.closeClaude")
+            await send(ws, "input.text.append", text="Chat, close-cord!")
+            q = await until(ws, "confirm.request")
+            assert "Close Claude window" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["close_claude"] and c["line"] == "press cmd+w"
+            await ack(ws, c)
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 4))
