@@ -120,8 +120,36 @@ _INTERP = r"(?:python[0-9.]*|perl[0-9.]*|ruby|node(?:js)?|php[0-9.]*|osascript)\
 _PS = r"(?:pwsh|powershell)(?:\.exe)?\b"
 _STDIN = r"(?:-|/dev/stdin|/dev/fd/0|/proc/self/fd/0)(?=\s|$|[;&|)])"
 _END = r"(?=\s*+(?:[;&|)#\r\n]|[0-9]*+>(?!=)|$))"
+# The options of each interpreter that reads its program from stdin, where
+# they differ from the general ones below (case is ignored, so -E and -e
+# are one letter here): Python takes its program only from -c and -m, and
+# -W and -X take a value (`| python3 -E`, `| python3 -X dev -`); Perl from
+# -e and -E (-n and -p read stdin as data), and -M, -m and -I name a module
+# or a folder (`| perl -Mstrict`, `| perl -I lib -`); PHP from -r, -f, -B,
+# -R, -F and -E, and -d and -c take a value (`| php -d display_errors=1`);
+# osascript from -e, and -l and -s take a value (`| osascript -l
+# JavaScript`). A value has no dot or slash, so `python3 -x parse.py` still
+# reads a script.
+_OPTION_VALUE = r"[\w:=,-]++(?=\s|$|[;&|)])"
+_LONG_OPTION = r"--(?!eval|print|command)[\w-]++"
+_PYTHON_OPTIONS = (
+    rf"python[0-9.]*\b(?:\s++(?:-(?![a-z0-9]*[cm])[a-z0-9]*[wx]\s++{_OPTION_VALUE}"
+    rf"|-(?![a-z0-9]*[cm])[a-z0-9]++|{_LONG_OPTION}))*+"
+)
+_PERL_OPTIONS = (
+    rf"perl[0-9.]*\b(?:\s++(?:-m[^\s;&|()<>]++|-i(?:\s++{_OPTION_VALUE}|[^\s;&|()<>]++)"
+    rf"|-(?![a-z0-9]*[enp])[a-z0-9]++|{_LONG_OPTION}))*+"
+)
+_PHP_OPTIONS = (
+    rf"php[0-9.]*\b(?:\s++(?:-(?![a-z0-9]*[rfbe])[a-z0-9]*[dc]\s++(?!-)[^\s;&|()<>]++"
+    rf"|-(?![a-z0-9]*[rfbe])[a-z0-9]++|{_LONG_OPTION}))*+"
+)
+_OSASCRIPT_OPTIONS = (
+    r"osascript\b(?:\s++(?:-(?![a-z0-9]*e)[a-z0-9]*[ls]\s++\w++|-(?![a-z0-9]*e)[a-z0-9]++))*+"
+)
 _STDIN_INTERP = (
-    rf"{_INTERP}(?:\s++(?:-(?![a-z0-9]*[cemrp])[a-z0-9]++|--(?!eval|print|command)[\w-]++))*+"
+    rf"(?:{_PYTHON_OPTIONS}|{_PERL_OPTIONS}|{_PHP_OPTIONS}|{_OSASCRIPT_OPTIONS}"
+    rf"|{_INTERP}(?:\s++(?:-(?![a-z0-9]*[cemrp])[a-z0-9]++|--(?!eval|print|command)[\w-]++))*+)"
     rf"(?:(?:\s++--)?\s++{_STDIN}|{_END})"
     rf"|{_PS}(?:\s++-(?!(?:c|command|commandwithargs|cwa|e|ec|encodedcommand|f|file)\b)\w++"
     r"(?:\s++(?!-)[^\s;&|()<>]++)?)*+"
