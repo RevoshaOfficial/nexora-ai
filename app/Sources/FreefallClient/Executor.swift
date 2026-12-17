@@ -714,20 +714,33 @@ public final class Executor {
         return node.node(kAXFocusedWindowAttribute) ?? node.node(kAXMainWindowAttribute)
     }
 
-    // On the serial input queue, pin keys to the expected browser for this
+    // On the serial input queue, pin keys to the expected app for this
     // command only. Drive also rechecks its process before each key event.
-    func browserAction(_ bundle: String, command: Command) -> ExecOutcome {
-        let failure = ExecOutcome(ok: false, error: "browser_changed", via: "none")
-        guard ["org.mozilla.firefox", "com.apple.Safari", "com.google.Chrome",
-               "com.brave.Browser", "com.microsoft.edgemac"].contains(bundle),
-              targetApp == nil, held.isEmpty, mode != .guide,
-              case .press(let keys) = command,
-              ["cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab", "cmd+[", "cmd+]",
-               "cmd+r", "cmd+f", "cmd+l", "cmd+=", "cmd+-", "cmd+0"].contains(keys.joined(separator: "+"))
-        else { return failure }
+    func browserAction(_ bundle: String, command: Command, editing: Bool = false) -> ExecOutcome {
+        let failure = ExecOutcome(ok: false, error: editing ? "edit_changed" : "browser_changed", via: "none")
+        let browser = ["org.mozilla.firefox", "com.apple.Safari", "com.google.Chrome",
+                       "com.brave.Browser", "com.microsoft.edgemac"].contains(bundle)
+        let editor = ["com.apple.TextEdit", "com.apple.Notes", "com.microsoft.VSCode",
+                      "com.apple.iWork.Pages"].contains(bundle)
+        guard targetApp == nil, held.isEmpty, mode != .guide, case .press(let keys) = command else { return failure }
+        let chord = keys.joined(separator: "+")
+        if editing {
+            guard browser || editor, ["cmd+c", "cmd+a", "cmd+z", "cmd+shift+z", "cmd+f", "cmd+v"].contains(chord)
+            else { return failure }
+        } else {
+            guard browser, ["home", "end", "pageup", "pagedown", "cmd+t", "cmd+shift+t", "control+tab", "control+shift+tab", "cmd+[", "cmd+]",
+                            "cmd+r", "cmd+f", "cmd+l", "cmd+=", "cmd+-", "cmd+0"].contains(chord)
+            else { return failure }
+        }
         if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run") }
         guard let front = Apps.frontmost, front.bundleIdentifier == bundle,
               Apps.find(bundle)?.processIdentifier == front.processIdentifier else { return failure }
+        if editing && (chord == "cmd+v" || chord == "cmd+z" || chord == "cmd+shift+z") {
+            guard let focus = AXNode.application(pid: front.processIdentifier).focused,
+                  ["AXTextArea", "AXTextField", "AXComboBox"].contains(focus.role),
+                  focus.string(kAXSubroleAttribute) != "AXSecureTextField",
+                  Apps.frontmost?.processIdentifier == front.processIdentifier else { return failure }
+        }
         let restricted = restrictClicksToTarget
         targetApp = bundle
         restrictClicksToTarget = true
