@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-// Generate Freefall's macOS AppIcon.icns from the brand Drop geometry.
+// Generate YoChat's macOS AppIcon.icns from the brand Drop geometry.
 // Usage: swift app/scripts/make_icon.swift [output.icns]
 import AppKit
 import CoreGraphics
@@ -53,7 +53,7 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.018), blur: s * 0.032, color: color(0x000000, alpha: 0.32))
     ctx.addPath(squircle)
-    ctx.setFillColor(color(0x0E1222))
+    ctx.setFillColor(color(0x1E2340))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -65,7 +65,7 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
     // Stratos midnight gradient background.
     let bgGrad = CGGradient(
         colorsSpace: cs,
-        colors: [color(0x1C233B), color(0x12172A), color(0x0B0E1A)] as CFArray,
+        colors: [color(0x343F73), color(0x1E2340), color(0x14182E)] as CFArray,
         locations: [0.0, 0.55, 1.0]
     )!
     ctx.drawLinearGradient(
@@ -75,10 +75,10 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
         options: []
     )
 
-    // Soft warm canopy ambient glow behind the Drop.
+    // Soft pink canopy ambient glow behind the Drop.
     let glowGrad = CGGradient(
         colorsSpace: cs,
-        colors: [color(0xFF6233, alpha: 0.34), color(0xFF6233, alpha: 0.10), color(0xFF6233, alpha: 0.0)] as CFArray,
+        colors: [color(0xFF6FB5, alpha: 0.34), color(0xFF6FB5, alpha: 0.10), color(0xFF6FB5, alpha: 0.0)] as CFArray,
         locations: [0.0, 0.45, 1.0]
     )!
     let glowCenter = CGPoint(x: box.midX + box.width * 0.04, y: box.midY + box.height * 0.06)
@@ -97,7 +97,7 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
     ctx.setLineWidth(max(1.0, s * 0.008))
     ctx.strokePath()
 
-    // Official Freefall DropShape geometry (28x28 box: tip (3,3), tangent (18.43,7.34), circle (16,16) r=9).
+    // YoChat DropShape geometry (28x28 box: tip (3,3), tangent (18.43,7.34), circle (16,16) r=9).
     let dropBoxSize = box.width * 0.72
     let dropOrigin = CGPoint(
         x: box.midX - dropBoxSize * 0.50,
@@ -119,19 +119,19 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
 
     // Drop shadow under the Drop mark.
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.02), blur: s * 0.045, color: color(0xFF4514, alpha: 0.42))
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.02), blur: s * 0.045, color: color(0xD64890, alpha: 0.42))
     ctx.addPath(dropPath)
-    ctx.setFillColor(color(0xFF6233))
+    ctx.setFillColor(color(0xFF6FB5))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Canopy gradient fill on the Drop.
+    // Match Theme.Palette.canopyHi, canopy and canopyDeep in the menu bar popover.
     ctx.saveGState()
     ctx.addPath(dropPath)
     ctx.clip()
     let dropGrad = CGGradient(
         colorsSpace: cs,
-        colors: [color(0xFF9666), color(0xFF6233), color(0xDF4216)] as CFArray,
+        colors: [color(0xFFC2E2), color(0xFF6FB5), color(0xD64890)] as CFArray,
         locations: [0.0, 0.52, 1.0]
     )!
     ctx.drawLinearGradient(
@@ -141,22 +141,13 @@ func drawIcon(size px: Int) -> NSBitmapImageRep {
         options: []
     )
 
-    // Signature tilted specular highlight pill (matching assets/freefall-logo-light.png).
-    ctx.saveGState()
-    let specCenter = pt(13.6, 13.8)
-    ctx.translateBy(x: specCenter.x, y: specCenter.y)
-    ctx.rotate(by: -CGFloat.pi / 4.0)
-    let specRect = CGRect(x: -4.2 * k, y: -2.4 * k, width: 8.4 * k, height: 4.8 * k)
-    ctx.setFillColor(color(0xFFFFFF, alpha: 0.34))
-    ctx.fillEllipse(in: specRect)
-    ctx.restoreGState()
-
     ctx.restoreGState()  // unclip drop
 
     // Subtle crisp edge around the Drop for legibility at 16px/32px.
+    ctx.setLineJoin(.round)
     ctx.addPath(dropPath)
-    ctx.setStrokeColor(color(0xFFFFFF, alpha: 0.25))
-    ctx.setLineWidth(max(0.75, s * 0.005))
+    ctx.setStrokeColor(color(0xFFFFFF, alpha: 0.9))
+    ctx.setLineWidth(max(0.75, s * 0.024))
     ctx.strokePath()
 
     ctx.restoreGState()  // unclip squircle
