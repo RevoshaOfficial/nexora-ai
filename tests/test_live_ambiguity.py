@@ -140,6 +140,55 @@ def test_known_points_need_complete_geometry_to_count_as_one():
     assert match_ax("Save button", incomplete) is None
 
 
+def test_ordered_rows_can_be_matched_but_do_not_supply_a_live_point():
+    rows = [dict(role="AXLink", title=f"Result {i}", y=i * 20) for i in (3, 1, 2)]
+    assert match_ax("second result", rows)[0] is rows[2]
+    assert match_ax("last result", rows)[0] is rows[0]
+    assert match_ax("fourth result", rows) is None
+    assert match_ax("second result", [*rows, dict(rows[1])]) is None
+
+    async def run():
+        agent = make_agent(rows)
+        assert (await agent.tool_find("second result"))["clarify"]
+        assert (await agent.tool_act('click @"second result"'))["clarify"]
+        assert not agent.refs and not agent.decider.calls
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("missing", ["x", "y", "w", "h"])
+@pytest.mark.parametrize("present", [False, True], ids=["missing", "null"])
+def test_an_incomplete_row_never_shifts_the_ordinal_or_reuses_a_saved_point(missing, present):
+    async def run():
+        controls = [button(y=y) for y in (20, 60, 100)]
+        agent = make_agent(controls)
+        assert (await agent.tool_find("second Save button"))["found"]
+        if present:
+            controls[1][missing] = None
+        else:
+            del controls[1][missing]
+        assert match_ax("second Save button", controls) is None
+        for line in ('click @"second Save button"', "click @t1", "click 50 70"):
+            assert (await agent.tool_act(line))["clarify"]
+        assert not agent.decider.calls
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_a_single_named_control_without_a_box_cannot_supply_a_point():
+    async def run():
+        agent = make_agent([dict(role="AXButton", title="Save", y=10)])
+        assert (await agent.tool_find("Save button"))["clarify"]
+        assert not agent.refs
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 def test_a_nearby_newer_reference_cannot_authorize_a_tied_point():
     async def run():
         controls = [button(), dict(button("Close", y=35), h=10)]

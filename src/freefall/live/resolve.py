@@ -13,6 +13,7 @@ target and this module finds it.
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -145,6 +146,14 @@ class Ambiguous:
     target: str
 
 
+def _coordinate(value: Any) -> bool:
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
+def _has_box(c: dict) -> bool:
+    return all(_coordinate(c.get(k)) for k in ("x", "y", "w", "h"))
+
+
 def _center(c: dict) -> tuple[int, int]:
     return int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2)
 
@@ -187,22 +196,24 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
         s *= 0.8
     elif role not in INTERACTIVE:
         s *= 0.6
-    if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
+    if any(_coordinate(side) and side <= 0 for side in (c.get("w"), c.get("h"))):
         s = 0.0
     return min(s, 1.0)
 
 
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
-    """Return a supported AX point, or None for a miss or an uncertain match."""
-    result = _direct_ax(target, candidates, threshold)
+    """Match a candidate by name or row order. Live requires a full box before acting."""
+    result = _direct_ax(target, candidates, threshold, allow_rows=True)
     if result is None or isinstance(result, Ambiguous) or result[0].get("enabled") is False:
         return None
     return result
 
 
-def _direct_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | Ambiguous | None:
+def _direct_ax(
+    target: str, candidates: list[dict], threshold: float = 0.5, *, allow_rows: bool = False
+) -> tuple[dict, float] | Ambiguous | None:
     """A lone fuzzy hit can still be a different action, e.g. Reply All for Reply."""
-    result = _match_ax(target, candidates, threshold)
+    result = _match_ax(target, candidates, threshold, allow_rows=allow_rows)
     if not isinstance(result, tuple) or result[0].get("enabled") is False:
         return result
     text = " ".join(target.casefold().split()).rstrip(".!?")
@@ -249,7 +260,9 @@ def _supports_button(requested: str, name: str, identifier: str) -> bool:
     return short.isalpha() and label.isalpha() and label.startswith(short)
 
 
-def _match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | Ambiguous | None:
+def _match_ax(
+    target: str, candidates: list[dict], threshold: float = 0.5, *, allow_rows: bool = False
+) -> tuple[dict, float] | Ambiguous | None:
     """Keep a tie distinct from a miss so later tiers cannot guess a point."""
     toks = words(target)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
@@ -279,17 +292,25 @@ def _match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tu
             tied = [c for n, c in ranked if n == strongest]
     if ordinal is None:
         return _one_point(target, tied, best)
+    # Dropping an incomplete row would renumber all later matches. A list of
+    # distinct rows can answer a ranking query, but never supply a Live point.
+    if not all(_has_box(c) for c in tied):
+        if not allow_rows or any(not _coordinate(c.get("y")) or "w" in c or "h" in c for c in tied):
+            return Ambiguous(target)
+        if len({c.get("role") for c in tied}) != 1 or len({round(c["y"] / 8) for c in tied}) != len(tied):
+            return Ambiguous(target)
+        rows = sorted(tied, key=lambda c: c["y"])
+        if ordinal > len(rows):
+            return None
+        return rows[-1 if ordinal == -1 else ordinal - 1], best
     # Count distinct positions per role so an AX proxy cannot become the
     # second button. Keep the most common role, then count in reading order.
     positions: dict[str, dict[tuple[int, int], dict]] = {}
     for c in tied:
-        if {"x", "y", "w", "h"} <= c.keys():
-            slots = positions.setdefault(c.get("role", ""), {})
-            xy = _center(c)
-            if xy not in slots or slots[xy].get("enabled") is False:
-                slots[xy] = c
-    if not positions:
-        return None
+        slots = positions.setdefault(c.get("role", ""), {})
+        xy = _center(c)
+        if xy not in slots or slots[xy].get("enabled") is False:
+            slots[xy] = c
     role = max(positions, key=lambda r: (len(positions[r]), r in INTERACTIVE and r != "AXStaticText"))
     group = sorted(positions[role].values(), key=lambda c: (round(c["y"] / 8), c["x"]))
     i = len(group) - 1 if ordinal == -1 else ordinal - 1
@@ -322,14 +343,10 @@ def _visible_support(c: dict, requested: set[str], spoken: dict[str, int]) -> tu
 
 
 def _one_point(target: str, tied: list[dict], score: float) -> tuple[dict, float] | Ambiguous:
-    if len(tied) == 1:
-        return tied[0], score
     # An open menu, popover, sheet or dialog can cover the window.
     tied = [c for c in tied if c.get("layer")] or tied
     tied = [c for c in tied if c.get("enabled") is not False] or tied
-    if len(tied) > 1 and (
-        any(not {"x", "y", "w", "h"} <= c.keys() for c in tied) or len({_center(c) for c in tied}) > 1
-    ):
+    if not all(_has_box(c) for c in tied) or len({_center(c) for c in tied}) > 1:
         return Ambiguous(target)
     return tied[0], score
 
@@ -430,7 +447,7 @@ class Resolver:
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
         from ..decide.base import Question
 
-        usable = [c for c in cands if c.get("enabled") is not False and c.get("w", 0) > 0 and c.get("h", 0) > 0][
+        usable = [c for c in cands if c.get("enabled") is not False and _has_box(c) and c["w"] > 0 and c["h"] > 0][
             : self.max_choices
         ]
         if not usable:
@@ -508,8 +525,9 @@ class Resolver:
                 c
                 for c in candidates
                 if c.get("role", "") == saved.role
-                and c.get("w", 0) > 0
-                and c.get("h", 0) > 0
+                and _has_box(c)
+                and c["w"] > 0
+                and c["h"] > 0
                 and (names.intersection(_visible_names(c)) if names else describe(c) == saved.label)
             ]
             if same:
