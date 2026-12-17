@@ -203,7 +203,7 @@ import Testing
         let pts = [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100)]
         let delay = b.trace(pts, duration: 1)
         guard !Theme.Motion.reduce else { #expect(delay == 0); return }
-        #expect(delay > 0.5)
+        #expect(delay > 0.1)  // the companion still flies to the pen first; travel is now 90–220 ms
         let t0 = BuddyModel.now + delay
         b.advance(pointer: .zero, now: t0 + 0.5)
         #expect(abs(b.pose.tip.x - 200) < 2 && abs(b.pose.tip.y - 100) < 2)
