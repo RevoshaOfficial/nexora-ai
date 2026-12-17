@@ -253,6 +253,7 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
+        self.audio_prompt = self.confirm_key = self.shown_prompt = None
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -407,7 +408,44 @@ class Session:
             self.status = value
             await self.emit("computer.label.updated", label=value)
 
+    def voice_enabled(self):
+        return ("assistant.voiceAnswers" in self.capabilities and not self.stopping
+                and self.handsfree.allowed() and assistant.current(self.cfg, self.platform) is not None)
+
+    def pending_prompt(self):
+        # A safety confirmation takes precedence over a suggestion.
+        if self.confirm_key:
+            future = self.pending.get(self.confirm_key)
+            return self.confirm_key if future and not future.done() else None
+        if self.choices.pending and self.choices.timer.when() > asyncio.get_running_loop().time():
+            return self.choices.pending[0]
+        return None
+
+    def voice_prompt(self, began=None):
+        if self.shown_prompt:
+            key, shown = self.shown_prompt
+            if (began is None or began >= shown) and key == self.pending_prompt() and self.voice_enabled():
+                return key
+        return None
+
+    async def answer_prompt(self, prompt, answer):
+        if not prompt or prompt != self.voice_prompt():
+            await self.assistant_notice("No matching prompt to answer")
+        elif prompt == self.confirm_key:
+            # Only the Mac can approve, using the same countdown and guards as a click.
+            await self.emit("assistant.voiceAnswer", id=prompt, answer=answer)
+        else:
+            choice = self.choices.pending[1] if answer == "yes" else "Cancel"
+            await self.choices.choose({"id": prompt, "choice": choice})
+            if answer == "no":
+                await self.assistant_notice("Cancelled")
+
     async def request(self, key, kind, timeout, **data):
+        if kind == "confirm.request":
+            self.confirm_key = key
+            self.shown_prompt = None
+            if self.voice_enabled():
+                data["voice_answers"] = True
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
             await self.emit(kind, **data)
@@ -417,6 +455,8 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            if key == self.confirm_key:
+                self.confirm_key = self.shown_prompt = None
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -536,6 +576,8 @@ class Session:
                 self.drop_audio()
                 self.audio_overflow = True
                 return
+            if not self.audio:
+                self.audio_prompt = self.voice_prompt()
             self.audio.extend(payload)
             self.feed_early(payload)
             return
@@ -598,6 +640,7 @@ class Session:
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
+        self.audio_prompt = None
         if self.early is not None:
             self.early.cancel()
             self.early = None
@@ -614,7 +657,7 @@ class Session:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
-    async def listen(self, pcm, early=None, *, handsfree=None):
+    async def listen(self, pcm, early=None, *, handsfree=None, prompt=None):
         assistant.begin_request()
         started = time.monotonic()
         router = None
@@ -622,7 +665,7 @@ class Session:
             failure = None
             text = None
             router = assistant.current(self.cfg, self.platform)
-            if router and not self.turn_busy():
+            if router and not self.turn_busy() and not self.confirm_key:
                 await self.assistant_progress("Transcribing…")
             if self.health and not self.health.ready("speech"):
                 if not self.turn_busy():
@@ -660,7 +703,13 @@ class Session:
                 router.record("Voice", clip_ms=len(pcm) // 48, retry=retried,
                               reason="recovered" if text else "no_words" if audible else "quiet_input",
                               handsfree=handsfree is not None)
+            answer = router.strip(text).casefold().strip(" .!?,") if router and text else ""
+            if handsfree is not None and answer in ("yes", "no") and not prompt:
+                return  # unrelated conversation must not extend the wake window
             if handsfree is not None and not await self.handsfree.accept(router, text, handsfree):
+                return
+            if not text and self.confirm_key:
+                await self.assistant_notice("Missed that · answer the prompt again")
                 return
             if not text:
                 message = "No speech heard"
@@ -681,6 +730,12 @@ class Session:
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
+                return
+            if answer in ("yes", "no"):
+                await self.answer_prompt(prompt, answer)
+                return
+            if self.confirm_key or (prompt and re.match(r"^(?:yes|no)\b", answer)):
+                await self.assistant_notice("Please say just yes or no" if self.voice_prompt() else "Check the app")
                 return
             if router and self.turn_busy() and not (self.owner and self.job and not self.job.done()):
                 router.record("Voice", busy=True)
@@ -775,7 +830,12 @@ class Session:
                     await self.handsfree.enable(d.get("token"), d.get("seconds", "15"), d.get("phrase", "Yo Chat"))
                 elif self.handsfree.token == d.get("token"):
                     await self.handsfree.disable()
-                    await self.choices.stop()
+                    if d.get("switchingToTalk") != "yes":
+                        await self.choices.stop()
+            case "assistant.promptShown":
+                key = d.get("id")
+                if key and key == self.pending_prompt() and self.voice_enabled():
+                    self.shown_prompt = (key, time.monotonic())
             case "assistant.video.reply":
                 token = d.get("id")
                 if self.owner and isinstance(token, str) and token.startswith("video-"):
@@ -835,7 +895,8 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, prompt=self.audio_prompt))
+                self.audio_prompt = None
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -1263,7 +1324,7 @@ class Session:
                     if self.choices.queued:
                         await self.assistant_notice("Already queued · Chat, stop cancels both")
                         return
-                    await self.choices.offer("Switch task", f"Busy · “{text[:50]}”?", text, router)
+                    await self.choices.offer("Switch task", f"Switch task to “{text[:50]}”?", text, router)
                     return
         self.idle()
         if not text.strip():

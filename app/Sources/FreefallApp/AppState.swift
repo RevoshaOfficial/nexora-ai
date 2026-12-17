@@ -993,7 +993,7 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Local hands-free
-    func setHandsFree(_ on: Bool) {
+    func setHandsFree(_ on: Bool, switchingToTalk: Bool = false) {
         if !on {
             guard let token = wakeToken else { return }
             wakeToken = nil
@@ -1007,7 +1007,7 @@ final class AppState: ObservableObject {
             wakeSpeaking = false
             for (center, observer) in wakeObservers { center.removeObserver(observer) }
             wakeObservers.removeAll()
-            session?.handsFree(false, token: token)
+            session?.handsFree(false, token: token, switchingToTalk: switchingToTalk)
             speechChanged()
             return
         }
@@ -1237,7 +1237,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
-        setHandsFree(false)
+        setHandsFree(false, switchingToTalk: true)
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
@@ -1248,8 +1248,11 @@ final class AppState: ObservableObject {
         do {
             try mic.start()
             listening = true
-            overlay.model.caption("Listening…", heard: "", stage: "VOICE")
-            overlay.model.set(state: .listening)
+            // Leaving .waiting implicitly declines the pending action.
+            if overlay.model.confirm == nil {
+                overlay.model.caption("Listening…", heard: "", stage: "VOICE")
+                overlay.model.set(state: .listening)
+            }
         } catch {
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
@@ -1262,7 +1265,7 @@ final class AppState: ObservableObject {
         endAudioCapture()
         listening = false
         session?.endAudio()
-        overlay.model.set(state: .thinking)
+        if overlay.model.confirm == nil { overlay.model.set(state: .thinking) }
     }
 
     // MARK: - Companion: microphone, answer, memory

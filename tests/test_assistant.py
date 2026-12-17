@@ -577,6 +577,93 @@ def test_music_pair(router, monkeypatch, first_ok):
         assistant.load(assistant.ROOT)
 
 
+@pytest.mark.parametrize(("spoken", "reply"), [("Yes.", "yes"), ("Yo Chat, no!", "no")])
+def test_voice_confirmation_requires_visible_prompt_and_mac_reply(router, monkeypatch, spoken, reply):
+    from freefall.assistant import wake
+    from freefall.server.session import HEADER
+    from freefall.audio.stt import LocalWhisper
+
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", wake.SPEECH_URL)
+    monkeypatch.setattr(LocalWhisper, "transcribe", AsyncMock(return_value=spoken))
+
+    async def go():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.health = SimpleNamespace(ready=lambda key: key == "speech")
+            s.capabilities.update({"assistant.voiceAnswers", "assistant.closeClaude"})
+            await s.start("close Claude", user=True)
+            q = await until(ws, "confirm.request")
+            key = q["confirm_id"]
+            assert q["voice_answers"] and s.voice_prompt() is None
+            frame = HEADER.pack(2, 1, 1) + b"\x00\x08" * 12000
+            s.media(frame)
+            await s.receive(json.dumps({"type": "assistant.promptShown", "data": {"id": key}}))
+            assert s.audio_prompt is None and s.voice_prompt() == key
+            assert s.voice_prompt(0) is None
+            s.drop_audio()
+            for words, token in [("yes", None), ("yes", "old"), ("yes but wait", key), ("thank you", key)]:
+                await s.listen(b"", SimpleNamespace(take=AsyncMock(return_value=words)), prompt=token)
+                await until(ws, "live.transcript")
+                assert not s.pending[key].done()
+            s.media(frame)
+            assert s.audio_prompt == key
+            await send(ws, "input.audio.end")
+            assert await until(ws, "assistant.voiceAnswer") == {"id": key, "answer": reply}
+            assert not s.pending[key].done()
+            await send(ws, "confirm.reply", confirm_id=key, approved=reply == "yes")
+            if reply == "yes":
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["close_claude"]
+                await ack(ws, cmd)
+            await s.job
+            assert s.voice_prompt() is None
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_handsfree_offer_cannot_reuse_yes_or_approve_outside_window(router, monkeypatch):
+    from freefall.assistant import wake
+
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", wake.SPEECH_URL)
+
+    async def go():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.capabilities.add("assistant.voiceAnswers")
+            s.health = SimpleNamespace(ready=lambda key: key == "speech")
+            s.handsfree.window = wake.Window(SimpleNamespace(reset=lambda: None))
+            s.handsfree.token = "test"
+
+            async def offer():
+                await s.start("Chat, when I say uni, I mean Blackboard.", user=True)
+                key = s.choices.pending[0]
+                await s.receive(json.dumps({"type": "assistant.promptShown", "data": {"id": key}}))
+                assert s.voice_prompt() == key
+                return key
+
+            async def speak(text, key, first=False):
+                await s.listen(b"", SimpleNamespace(take=AsyncMock(return_value=text)), prompt=key, handsfree=first)
+
+            old = await offer()
+            await speak("yes", old, first=True)
+            assert s.voice_prompt() == old
+            await speak("no", old)
+            assert not s.choices.pending
+            key = await offer()
+            await speak("yes", old)
+            assert s.voice_prompt() == key
+            assert "uni" not in assistant.load(assistant.ROOT).phrases
+            await speak("Yes!", key)
+            assert not s.choices.pending and "uni" in assistant.load(assistant.ROOT).phrases
+            s.start = AsyncMock()
+            await speak("yes", None)
+            s.start.assert_not_called()
+            await s.handsfree.disable()
+            await until(ws, "assistant.state", state="off")
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
 def test_claude_close_is_confirmed_and_scoped(router, monkeypatch):
     monkeypatch.setattr(assistant, "current", lambda *a: router)
 

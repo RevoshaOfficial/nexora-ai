@@ -29,6 +29,33 @@ import FreefallCore
         return (m, b)
     }
 
+    @Test func voiceRequiresCurrentUnexpiredPromptAndNormalApprovalChecks() {
+        let (m, b) = model()
+        b.t += 1
+        m.answerVoice(id: "c1", answer: "yes")
+        #expect(b.answers.isEmpty)
+        m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10, voiceAnswers: true)
+        m.answerVoice(id: "c1", answer: "yes")
+        b.t += 1
+        m.answerVoice(id: "old", answer: "yes")
+        m.answerVoice(id: "c1", answer: "yes but wait")
+        b.injected = "automated"
+        m.answerVoice(id: "c1", answer: "yes")
+        #expect(b.answers.isEmpty)
+        b.injected = nil
+        m.answerVoice(id: "c1", answer: "yes")
+        m.answerVoice(id: "c1", answer: "no")
+        #expect(b.answers.count == 1 && b.answers[0] == ("c1", true))
+        #expect(b.log.last == "confirmation c1 approved (voice)")
+        m.requestConfirm(id: "c2", summary: "Send", countdown: 10, voiceAnswers: true)
+        m.answerVoice(id: "c2", answer: "no")
+        #expect(b.answers.count == 2 && b.answers[1] == ("c2", false))
+        m.requestConfirm(id: "c3", summary: "Send", countdown: 10, voiceAnswers: true)
+        b.t += 11
+        m.answerVoice(id: "c3", answer: "yes")
+        #expect(b.answers.count == 2)
+    }
+
     @Test func nowIgnoresTheFirstHalfSecond() {
         let (m, b) = model()
         b.t = 100.4

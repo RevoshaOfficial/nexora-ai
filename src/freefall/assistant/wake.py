@@ -40,7 +40,7 @@ def interpret(router, text, first):
         return "awake"
     if first and clean == text:
         return "ignore"
-    if key in router.phrases or COMMAND.match(clean) or (clean != text and key) or router.bare_song(clean):
+    if key in ("yes", "no") or key in router.phrases or COMMAND.match(clean) or (clean != text and key) or router.bare_song(clean):
         return "command"
     return "ignore"
 
@@ -310,7 +310,11 @@ class HandsFree:
             data, first = segment
             self.preview_sent = False
             early, self.early = self.early, None
-            self.processing = self.s.transcription = asyncio.create_task(self.s.listen(data, early, handsfree=first))
+            # Backlogged audio may predate the prompt even if transcription starts later.
+            prompt = self.s.voice_prompt(now - len(data) / 48000)
+            self.processing = self.s.transcription = asyncio.create_task(
+                self.s.listen(data, early, handsfree=first, prompt=prompt)
+            )
 
     async def accept(self, router, text, first):
         if not self.window or not self.allowed() or not router:

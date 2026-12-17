@@ -257,6 +257,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        if config.ownerToken != nil && overlay != nil { c.append("assistant.voiceAnswers") }
         c.append("assistant.closeClaude")
         c.append("assistant.windowActions")
         c.append("assistant.youtube")
@@ -515,9 +516,10 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
-    public func handsFree(_ enabled: Bool, token: String, seconds: Int = 15, phrase: String = "Yo Chat") {
+    public func handsFree(_ enabled: Bool, token: String, seconds: Int = 15, phrase: String = "Yo Chat", switchingToTalk: Bool = false) {
         send("assistant.handsfree", ["enabled": enabled ? "yes" : "no", "token": token,
-                                     "seconds": String(seconds), "phrase": phrase])
+                                     "seconds": String(seconds), "phrase": phrase,
+                                     "switchingToTalk": switchingToTalk ? "yes" : "no"])
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32, wake: Bool = false) {
@@ -862,8 +864,19 @@ public final class ClientSession {
                 overlay?.model.caption(preview ? "Listening…" : "Checking command…", heard: text,
                                        stage: preview ? "PREVIEW" : "HEARD")
             }
+        case "assistant.voiceAnswer":
+            guard brainVerified, config.ownerToken != nil, !stopped,
+                  let data = try? env.payload([String: String].self),
+                  let id = data["id"], let answer = data["answer"] else { return }
+            overlay?.model.answerVoice(id: id, answer: answer)
         case "assistant.services", "assistant.offer", "assistant.state":
-            if let data = try? env.payload([String: String].self) { events.assistant(env.type, data) }
+            if let data = try? env.payload([String: String].self) {
+                events.assistant(env.type, data)
+                if env.type == "assistant.offer", let id = data["id"], data["voice"] == "yes",
+                   brainVerified, config.ownerToken != nil, !stopped {
+                    send("assistant.promptShown", ["id": id])
+                }
+            }
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
             if let c = try? env.payload(SessionCreated.self), created(c) {
@@ -1032,8 +1045,12 @@ public final class ClientSession {
     private func showConfirmation(_ r: ConfirmRequest) {
         if let o = overlay {
             if o.model.voiceCaption != nil { o.model.caption(r.summary, stage: "CONFIRM") }
-            o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
-                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
+            let voice = r.voice_answers == true && brainVerified && config.ownerToken != nil && !stopped
+            let summary = r.summary + (voice ? " · Say yes or no" : "")
+            o.model.requestConfirm(id: r.confirm_id, summary: summary,
+                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
+                                   voiceAnswers: voice)
+            if voice { send("assistant.promptShown", ["id": r.confirm_id]) }
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
