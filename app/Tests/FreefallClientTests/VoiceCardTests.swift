@@ -21,6 +21,33 @@ import SwiftUI
         #expect(BuddyModel.VoiceCaption.message("Open Claude? · Choose in Freefall") == "Did you mean Claude? · Choose in YoChat")
         #expect(BuddyModel.VoiceCaption.message("Opened Claude") == "Opened Claude")
     }
+    @Test @MainActor func voiceCaptionSurvivesHiddenBuddyAndIdleReset() {
+        let model = BuddyModel()
+        model.visible = false
+        model.caption("Checking command…", heard: "Open Blackboard")
+        model.caption("Opened Blackboard")
+        model.setLabel("Idle")
+        #expect(model.voiceCaption?.heard == "Open Blackboard")
+        #expect(model.voiceCaption?.status == "Opened Blackboard")
+        model.advance(pointer: .zero, now: BuddyModel.now + 5)
+        #expect(model.voiceCaption == nil)
+    }
+
+    @Test @MainActor func captionWireKeepsRecognitionAndOutcomeTogether() {
+        let overlay = OverlayController()
+        overlay.model.visible = false
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        session.handle(Envelope(type: "assistant.caption", ts: 0, data: ["heard": "Open dash Blackboard", "preview": "yes"]))
+        #expect(overlay.model.voiceCaption?.stage == "PREVIEW")
+        session.handle(Envelope(type: "assistant.caption", ts: 1, data: ["heard": "Open dash Blackboard"]))
+        session.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": "Working", "detail": "Opening Blackboard…"]))
+        #expect(overlay.model.voiceCaption?.status == "Opening Blackboard…")
+        session.handle(Envelope(type: EventType.liveTranscript, ts: 3, data: ["role": "agent", "text": "Opened Blackboard", "final": true]))
+        session.handle(Envelope(type: EventType.labelUpdated, ts: 4, data: ["label": "Listening"]))
+        #expect(overlay.model.voiceCaption?.stage == "DONE")
+        #expect(overlay.model.voiceCaption?.heard == "Open dash Blackboard")
+    }
+
     @Test @MainActor func renderCard() throws {
         let model = BuddyModel()
         model.caption("Did you mean Claude? · Choose in YoChat", heard: "Open Cord", stage: "CLARIFY")
