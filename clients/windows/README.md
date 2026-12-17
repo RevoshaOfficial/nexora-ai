@@ -22,6 +22,41 @@ is done, when you stopped it with Esc twice, or when there was no `--text`
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
 `--text`. The Linux client (`freefall-linux`) shares this runner.
 
+## The app (Freefall.exe)
+
+`Freefall.exe` (`src/bin/app.rs`, `src/gui/`, `src/app/`) is the Start menu
+app: a WebView2 panel (`ui/`, embedded in the binary and served in-process
+from our own origin only) and a floating drop for the live session. It starts
+the brain hidden (`brain\python\python.exe -I -B -m freefall.cli serve`) in a
+job object that ends with the app, logs to `%LOCALAPPDATA%\Freefall\logs`,
+and reuses a brain already on 127.0.0.1:8765. One instance; closing hides it
+to the tray; Ctrl+Space shows it, or after consent starts and ends a session.
+The page/host messages are in `ui/CONTRACT.md`.
+
+The live session works in Drive (the real pointer and keyboard) only after
+the user's recorded consent, with a brain the app started itself (owner
+token), so no other local program can turn Drive on. Before a risky action
+the drop asks [Allow] [Don't allow]; no answer by the brain's countdown, or
+the session ending, is a no. Moving the mouse with a click, a key or a
+scroll takes over at once (a typed line stops mid-way); between the agent's
+steps a deliberate mouse move does too, except while a question waits for
+the user. Input on Freefall's own windows never counts, and the drop is left
+out of screen capture, so the agent never sees or clicks it. Esc twice ends
+the session.
+
+Voice: with the Parakeet v3 speech model (downloaded only when the user
+clicks, about 671 MB, into `%LOCALAPPDATA%\Freefall\models`), the microphone
+opens while a session is open and not muted; voice detection on the PC sends
+only utterances, and the brain turns them into text on the PC. On ARM64 there
+is no speech model (no onnxruntime wheel): the session is typed.
+
+The `windows-gui` CI workflow runs the debug build on a runner's desktop
+against the offline demo brain: consent, the speech download, a spoken
+"Open Notepad" (a Windows voice in a WAV file through a debug-only hook; no
+microphone is recorded), typing into Notepad after the drop's question, a
+takeover by a click mid-typing, a refused Ctrl+W, and Esc twice. The release
+build is checked to carry no test hook.
+
 If every build script fails on Windows with `LNK1104: cannot open file
 ...build_script_build-*.exe`, the checkout path is too long: files under
 `clients\target` add about 130 characters, and the linker cannot open paths
@@ -56,11 +91,9 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+The headless `freefall-windows` has no consent screen, so it refuses
+`--mode drive`; Drive runs in the app's live session only (above), where it
+is tested on a Windows runner's desktop by the `windows-gui` workflow.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -127,9 +160,8 @@ they are.
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
-  Windows preview plans each task and shows what it would do, and does not
-  click or type yet. On first launch, when no API key is in the environment
+  entry "Freefall" (all users) runs `Freefall.exe` (the app, above);
+  `freefall.cmd` stays in the install folder for the console. On first launch, when no API key is in the environment
   or saved, it first offers "Sign in with your Claude Console account": the
   bundled `brain\ant\ant.exe` (Anthropic's `ant` CLI, Apache-2.0, release zip
   pinned by SHA-256) runs `ant auth login`, which opens the browser; no key

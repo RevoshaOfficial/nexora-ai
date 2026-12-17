@@ -33,7 +33,7 @@ Freefall is not code-signed yet. With **Smart App Control** on (Windows Security
 
 Start it from the Start menu: **Freefall**. On first launch it asks which model service to use and for its key, saved encrypted for your Windows account, or offers an offline demo. After that it **updates itself**: when a newer signed release is out, it installs it the next time you open Freefall (see [clients/windows/README.md](clients/windows/README.md)).
 
-The Windows preview plans each task and shows what it would do; it does not click or type yet.
+The app plans and runs typed tasks in Dry-run or Background, and a live session (Ctrl+Space) works in your apps with the real pointer and keyboard after you agree to it once. Speak to the floating drop, or click it to type; it asks before anything risky, and moving the mouse or pressing a key takes over. Voice is turned into text on your PC (x64; a one-time 671 MB download); on ARM64 you type.
 
 Terminal only, no app:
 

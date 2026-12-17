@@ -35,6 +35,7 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.FindWindowW.restype = wintypes.HWND
 user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindow.argtypes = [wintypes.HWND]
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
@@ -482,6 +483,27 @@ def session(app: App) -> None:
         time.sleep(0.5)
         n = clipboard_text().count(words.strip())
         check(0 < n < 15, f"typing stopped part way ({n} of 15 repeats typed)")
+
+    # A follow-up that would close Notepad's tab: Freefall asks first even
+    # with nothing else to confirm, the user says no on the drop, nothing is
+    # pressed and Notepad stays open.
+    if notepad:
+        user32.SetForegroundWindow(notepad)
+        time.sleep(0.5)
+    app.inject({"type": "sessionText", "text": "press ctrl+w", "_from": "overlay"})
+    asked = app.wait_overlay(lambda m: m.get("type") == "confirmRequest", "ctrl+w: the drop asks first", 30)
+    summary = str((asked or {}).get("summary")).lower()
+    named = any(w in summary.replace(" ", "") for w in ("ctrl+w", "control+w", "close"))
+    check(asked is not None and named, f"closing a tab is asked first ({asked})")
+    time.sleep(1.0)
+    app.overlay_shot("14-drop-asks-close")
+    if asked:
+        app.inject({"type": "confirm", "id": asked["id"], "allow": False, "_from": "overlay"})
+    closed = app.wait_overlay(lambda m: m.get("type") == "confirmClosed", "ctrl+w: the question closes", 15)
+    check(closed is not None, "not allowing closes the question")
+    app.wait_overlay(sess("listening"), "ctrl+w: back to listening", 30)
+    time.sleep(1.5)
+    check(bool(notepad) and bool(user32.IsWindow(notepad)), "Notepad is still open after the no")
 
     # Esc twice ends the session; the drop goes.
     keys(VK_ESCAPE)

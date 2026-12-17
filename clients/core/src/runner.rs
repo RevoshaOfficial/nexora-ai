@@ -52,14 +52,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
+    // Drive needs the user's recorded consent, which only the app's live
+    // session has (run_session with drive_consent, after its consent screen,
+    // against the brain it started with an owner token). This headless
+    // client has no consent screen, so it keeps refusing Drive. The Drive
+    // path (typing, confirmations, takeover, Esc twice) runs on a Windows
+    // runner's desktop in the windows-gui workflow.
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
