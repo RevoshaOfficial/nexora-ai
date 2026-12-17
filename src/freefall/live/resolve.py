@@ -71,7 +71,8 @@ ORDINALS = {
     "10th": 10,
     "last": -1,
 }
-NAME_MARKERS = {"named", "called", "labeled"}
+NAME_MARKERS = ("named", "called", "labeled")
+NAME_MARKER = re.compile(r"\b(?:" + "|".join(NAME_MARKERS) + r")\s+", re.I)
 STOP = {
     "the",
     "a",
@@ -103,6 +104,20 @@ STOP = {
 INTERACTIVE = (
     TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
 )
+
+
+def _ordinal_name(target: str) -> tuple[str, str] | None:
+    """Split 'the 7th field named "8th Link" please' into the request and the literal name."""
+    marker = NAME_MARKER.search(target)
+    if not marker:
+        return None
+    name = target[marker.end() :].strip()
+    closing = {'"': '"', "'": "'", "“": "”", "‘": "’"}.get(name[:1])
+    if closing and closing in name[1:]:
+        name = name[1 : name.rindex(closing)]
+    if not any(t in ORDINALS for t in words(name)):
+        return None
+    return target[: marker.start()], " ".join(name.casefold().split())
 
 
 def words(text: str) -> list[str]:
@@ -159,22 +174,27 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
     toks = words(target)
-    # In "the 7th button named 8th Street" only the first ordinal counts rows.
-    name_at = next((i for i, t in enumerate(toks) if t in NAME_MARKERS), len(toks))
-    ordinal = next((ORDINALS[t] for t in toks[:name_at] if t in ORDINALS), None)
+    named = _ordinal_name(target)
+    if named:
+        toks = words(named[0])
+    ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None
     for t in toks:
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
-    name = toks[name_at + 1 :]
-    if any(t in ORDINALS for t in name):
-        # A fuzzy match on "Avenue" alone could send us to "8th Avenue".
-        # Match the explicit name in a visible field, never just an internal id.
+    if named:
+        # "Link" in a field's name must not select a link. Rust clients send short roles.
+        if roles:
+            roles.update(t for t in toks if t in ROLE_WORDS)
+        name = named[1]
         candidates = [
-            c for c in candidates if any(words(str(c.get(k) or "")) == name for k in ("title", "label", "placeholder"))
+            c
+            for c in candidates
+            if (not roles or c.get("role") in roles)
+            and any(" ".join(str(c.get(k) or "").casefold().split()) == name for k in ("title", "label", "placeholder"))
         ]
-        content.extend(t for t in name if t in ORDINALS)
+        content.extend(words(name))
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
