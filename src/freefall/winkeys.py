@@ -14,6 +14,15 @@ account on this PC, unreadable to other accounts or on another PC.
                                          0 saved, 3 the offline demo was chosen, 1 cancelled
     python -m freefall.winkeys forget    delete every saved key
 
+For the Freefall app (Freefall.exe), which has no console: one JSON object on
+stdout each, ASCII, never a key.
+
+    python -m freefall.winkeys info              the services, which are saved, the sign-in
+    python -m freefall.winkeys save VENDOR       the key on stdin (one line), never an argument
+    python -m freefall.winkeys remove VENDOR     forget one saved key
+    python -m freefall.winkeys sign-in           the Claude Console sign-in (opens the browser)
+    python -m freefall.winkeys sign-out          sign out of the Claude Console
+
 The brain (`freefall serve` on Windows) loads saved keys into its own
 environment at start, only for variables that are not set already, and when
 the configured planner has no key it plans with the saved service's default
@@ -158,6 +167,25 @@ def preferred(environ: dict | None = None) -> str | None:
     return vendor if vendor in SERVICES else None
 
 
+def remove(vendor: str, environ: dict | None = None) -> bool:
+    """Forget one saved key; True when there was one. The preferred service
+    goes with it, so the brain does not keep preferring a service with no key."""
+    if vendor not in SERVICES:
+        raise KeyStoreError(f"unknown service {vendor!r}")
+    folder = store_dir(environ)
+    try:
+        (folder / f"{vendor}{SUFFIX}").unlink()
+        had = True
+    except FileNotFoundError:
+        had = False
+    if preferred(environ) == vendor:
+        try:
+            (folder / PREFERRED_FILE).unlink()
+        except FileNotFoundError:
+            pass
+    return had
+
+
 def forget(environ: dict | None = None) -> int:
     folder = store_dir(environ)
     n = 0
@@ -281,9 +309,96 @@ def setup(
         return EXIT_SAVED
 
 
+def info(environ: dict | None = None, *, sign_in_available=None, signed_in=None) -> dict:
+    """What the app shows: every service and whether a key is saved for it or
+    set in the environment, the preferred one, and the Claude sign-in. Names
+    only, never a key."""
+    from . import claude_signin
+
+    env = os.environ if environ is None else environ
+    have = saved(env)
+    if sign_in_available is None:
+        sign_in_available = claude_signin.ant_path() is not None
+    if signed_in is None:
+        signed_in = claude_signin.signed_in if sign_in_available else (lambda: False)
+    services = [
+        {
+            "vendor": vendor,
+            "label": label,
+            "url": url,
+            "saved": vendor in have,
+            "inEnvironment": any(env.get(name) for name in env_names(vendor)),
+        }
+        for vendor, (label, url) in SERVICES.items()
+    ]
+    claude = bool(signed_in())
+    return {
+        "services": services,
+        "preferred": preferred(env),
+        "signInAvailable": bool(sign_in_available),
+        "claudeSignedIn": claude,
+        "hasKey": claude or any(s["saved"] or s["inEnvironment"] for s in services),
+    }
+
+
+def _json_out(obj: dict, write=None) -> None:
+    import json
+
+    (write or print)(json.dumps(obj, ensure_ascii=True))
+
+
+def app_command(
+    args: list[str], *, stdin=None, write=None, environ: dict | None = None, login=None, logout=None, signed_in=None
+) -> int:
+    """The app's commands (see the module doc): 0 and {"ok": true, ...}, or 1
+    and {"ok": false, "error": "..."} in plain words."""
+    from . import claude_signin
+
+    cmd, rest = args[0], args[1:]
+    out: dict = {"ok": True}
+    try:
+        if cmd == "info":
+            out.update(info(environ))
+        elif cmd in ("save", "remove"):
+            if len(rest) != 1:
+                raise KeyStoreError(f"{cmd} needs the service, one of {', '.join(SERVICES)}")
+            if cmd == "save":
+                line = (stdin or sys.stdin).readline()
+                save(rest[0], line.strip(), environ)
+            else:
+                out["removed"] = remove(rest[0], environ)
+        elif cmd == "sign-in":
+            if claude_signin.ant_path() is None and login is None:
+                raise KeyStoreError("the Claude sign-in tool (ant.exe) is not in this Freefall")
+            code = login() if login else claude_signin.login(quiet=True)
+            if code != 0 or not (signed_in or claude_signin.signed_in)():
+                raise KeyStoreError("the sign-in did not finish")
+            set_preferred("anthropic", environ)
+        elif cmd == "sign-out":
+            code = (logout or claude_signin.logout)()
+            if code != 0:
+                raise KeyStoreError("the sign-out did not finish")
+            if preferred(environ) == "anthropic" and "anthropic" not in saved(environ):
+                try:
+                    (store_dir(environ) / PREFERRED_FILE).unlink()
+                except FileNotFoundError:
+                    pass
+        else:
+            raise KeyStoreError(f"unknown command {cmd!r}")
+    except KeyStoreError as exc:
+        out = {"ok": False, "error": str(exc)}
+    _json_out(out, write)
+    return 0 if out["ok"] else 1
+
+
+APP_COMMANDS = ("info", "save", "remove", "sign-in", "sign-out")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     cmd = args[0] if args else "status"
+    if cmd in APP_COMMANDS:
+        return app_command(args)
     try:
         if cmd == "status":
             if env_has_key() or saved():

@@ -142,3 +142,71 @@ def test_the_launcher_asks_for_a_key_only_before_starting_a_brain():
     assert 'start "Freefall brain" /min "%HERE%freefall-brain.cmd" %BRAIN_ARGS%' in body
     # The key never crosses the launcher: no variable or argument carries it.
     assert not re.search(r"(?i)api_key|setx|--key", START)
+
+
+# ------------------------------------------------- the app's commands (Freefall.exe)
+def _app(args, env, **kw):
+    import json
+
+    out = []
+    code = winkeys.app_command(args, write=out.append, environ=env, **kw)
+    assert len(out) == 1 and out[0].isascii()
+    return code, json.loads(out[0])
+
+
+def test_app_info_names_services_never_keys(env, plain_dpapi, monkeypatch):
+    from freefall import claude_signin
+
+    monkeypatch.setattr(claude_signin, "ant_path", lambda: None)
+    code, got = _app(["info"], env)
+    assert code == 0 and got["ok"] and not got["hasKey"] and got["preferred"] is None
+    assert [s["vendor"] for s in got["services"]] == list(winkeys.SERVICES)
+    assert not got["signInAvailable"] and not got["claudeSignedIn"]
+    winkeys.save("openai", KEY, env)
+    env["OPENROUTER_API_KEY"] = KEY
+    code, got = _app(["info"], env)
+    by = {s["vendor"]: s for s in got["services"]}
+    assert got["hasKey"] and got["preferred"] == "openai"
+    assert by["openai"]["saved"] and not by["openai"]["inEnvironment"]
+    assert by["openrouter"]["inEnvironment"] and not by["openrouter"]["saved"]
+    assert KEY not in repr(got)
+
+
+def test_app_save_reads_the_key_from_stdin_only(env, plain_dpapi):
+    import io
+
+    code, got = _app(["save", "anthropic"], env, stdin=io.StringIO(KEY + "\r\n"))
+    assert code == 0 and got == {"ok": True}
+    assert winkeys.saved(env) == {"anthropic": KEY} and winkeys.preferred(env) == "anthropic"
+    code, got = _app(["save", "anthropic"], env, stdin=io.StringIO("short\n"))
+    assert code == 1 and not got["ok"] and "does not look like an API key" in got["error"]
+    code, got = _app(["save", "nope"], env, stdin=io.StringIO(KEY))
+    assert code == 1 and "unknown service" in got["error"]
+    code, got = _app(["save"], env, stdin=io.StringIO(KEY))
+    assert code == 1 and "needs the service" in got["error"]
+
+
+def test_app_remove_forgets_one_key_and_its_preference(env, plain_dpapi):
+    winkeys.save("openai", KEY, env)
+    winkeys.save("gemini", KEY, env)
+    code, got = _app(["remove", "gemini"], env)
+    assert code == 0 and got == {"ok": True, "removed": True}
+    assert list(winkeys.saved(env)) == ["openai"] and winkeys.preferred(env) is None
+    code, got = _app(["remove", "gemini"], env)
+    assert code == 0 and got["removed"] is False
+
+
+def test_app_sign_in_and_out(env, plain_dpapi):
+    code, got = _app(["sign-in"], env, login=lambda: 0, signed_in=lambda: True)
+    assert code == 0 and got == {"ok": True} and winkeys.preferred(env) == "anthropic"
+    code, got = _app(["sign-in"], env, login=lambda: 1, signed_in=lambda: False)
+    assert code == 1 and got["error"] == "the sign-in did not finish"
+    code, got = _app(["sign-out"], env, logout=lambda: 0)
+    assert code == 0 and winkeys.preferred(env) is None
+    code, got = _app(["sign-out"], env, logout=lambda: 1)
+    assert code == 1 and "sign-out did not finish" in got["error"]
+
+
+def test_app_unknown_command_is_json_too(env):
+    code, got = _app(["bogus"], env)
+    assert code == 1 and "unknown command" in got["error"]

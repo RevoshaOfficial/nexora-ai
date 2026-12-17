@@ -84,7 +84,10 @@ def test_a_newer_release_is_downloaded_verified_and_installed(gh, key, installed
     text = script.read_bytes()
     assert text.isascii() and b"\r\n" in text and b"\n" not in text.replace(b"\r\n", b"")
     assert b'"%~dp0%~1" /passive /norestart' in text
+    # The app reopens; an install from before the app has only freefall.cmd.
+    assert b'if exist "%~2\\Freefall.exe" (\r\n  start "" /d "%~2" "%~2\\Freefall.exe"' in text
     assert b'start "Freefall" /d "%~2" "%~2\\freefall.cmd"' in text
+    assert kw["creationflags"] == getattr(winupdate.subprocess, "CREATE_NEW_CONSOLE", 0)
     out = capsys.readouterr().out
     assert "Updating Freefall 0.2.0 to 0.3.0" in out
 
@@ -223,3 +226,47 @@ def test_bad_tag_or_no_setup_program_refused(tmp_path, key, tag, names):
     dist = dist_with(tmp_path, *names)
     with pytest.raises(SystemExit):
         update_manifest.sign(dist, tag, "owner/repo", b64(key[0]), key[2])
+
+
+def _json_line(capsys):
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and out[0].isascii()
+    return json.loads(out[0])
+
+
+def test_check_json_says_what_is_waiting_and_downloads_nothing(gh, key, installed, tmp_path, started, capsys):
+    write_release(gh.feed, "0.3.0", {"windows-x64": SETUP}, key[0])
+    assert run(installed, tmp_path, "--check-json") == 0
+    got = _json_line(capsys)
+    assert (got["status"], got["version"], got["current"]) == ("available", "0.3.0", "0.2.0")
+    assert started == [] and not (tmp_path / "local").exists()
+
+
+def test_check_json_current_and_skipped(gh, key, installed, tmp_path, started, capsys, monkeypatch):
+    write_release(gh.feed, "0.2.0", {"windows-x64": SETUP}, key[0])
+    assert run(installed, tmp_path, "--check-json") == 0
+    assert _json_line(capsys)["status"] == "current"
+    (installed / "version.txt").unlink()
+    assert run(installed, tmp_path, "--check-json") == 0
+    got = _json_line(capsys)
+    assert got["status"] == "skipped" and "version.txt" in got["detail"]
+
+    def offline(*a, **kw):
+        raise update.UpdateError("Could not reach GitHub.")
+
+    (installed / "version.txt").write_text("0.2.0\r\n", encoding="ascii")
+    monkeypatch.setattr(update, "check", offline)
+    assert run(installed, tmp_path, "--check-json") == 0
+    assert _json_line(capsys) == {
+        "status": "skipped",
+        "version": None,
+        "current": "0.2.0",
+        "detail": "Could not reach GitHub.",
+    }
+
+
+def test_hidden_apply_starts_the_installer_without_a_console(gh, key, installed, tmp_path, started):
+    write_release(gh.feed, "0.3.0", {"windows-x64": SETUP}, key[0])
+    assert run(installed, tmp_path, "--hidden") == winupdate.APPLYING
+    ((_, kw),) = started
+    assert kw["creationflags"] == getattr(winupdate.subprocess, "CREATE_NO_WINDOW", 0)

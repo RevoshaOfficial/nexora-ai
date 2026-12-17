@@ -218,3 +218,33 @@ def test_credits_used_up_and_an_expired_sign_in_are_said_plainly(monkeypatch):
     monkeypatch.setattr(_http, "client", lambda base_url="": c)
     with pytest.raises(ProviderError, match="HTTP 401"):
         _stream(get_provider("anthropic:claude-haiku-5-5", Config()))
+
+
+def test_the_brain_log_names_where_the_planner_key_comes_from(monkeypatch, tmp_path):
+    """The serve note said "uses None, from this environment" for a sign-in."""
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setattr(claude_signin, "signed_in", lambda: True)
+    cfg = Config(provider="anthropic:claude-haiku-5-5", decider="local")
+    notes = "\n".join(cli.serve_notes(cfg))
+    assert "None" not in notes
+    assert "model anthropic:claude-haiku-5-5 uses your Claude Console sign-in" in notes
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-" + "k" * 20)
+    saved = "\n".join(cli.serve_notes(Config(provider="anthropic:claude-haiku-5-5", decider="local"), ["anthropic"]))
+    assert "the anthropic key saved for this Windows user (as ANTHROPIC_API_KEY)" in saved
+    from_env = "\n".join(cli.serve_notes(Config(provider="anthropic:claude-haiku-5-5", decider="local")))
+    assert "uses ANTHROPIC_API_KEY, from this environment" in from_env
+    assert "synthetic-" not in saved + from_env
+
+
+def test_the_apps_sign_in_is_quiet_and_sign_out_runs_ant(monkeypatch):
+    monkeypatch.setattr(claude_signin, "ant_path", lambda: ANT)
+    calls, run = fake_ant()
+    assert claude_signin.login(run=run, quiet=True) == 0
+    argv, kw = calls[0]
+    assert argv == [str(ANT), "auth", "login"]
+    assert kw["stdin"] == subprocess.DEVNULL and kw["capture_output"] and kw["timeout"] > 60
+    assert "ANTHROPIC_API_KEY" not in kw["env"]
+    calls, run = fake_ant()
+    assert claude_signin.logout(run=run) == 0 and calls[0][0] == [str(ANT), "auth", "logout"]
+    monkeypatch.setattr(claude_signin, "ant_path", lambda: None)
+    assert claude_signin.logout(run=run) == 127

@@ -98,14 +98,35 @@ def signed_in(run=subprocess.run) -> bool:
     return access_token(run=run) is not None
 
 
-def login(run=subprocess.run) -> int:
+LOGIN_TIMEOUT = 15 * 60.0  # seconds: the app's hidden sign-in gives up after this
+
+
+def login(run=subprocess.run, *, quiet: bool = False) -> int:
     """Run `ant auth login` in this console: it opens the browser and waits for
-    the approval. Returns its exit code (127: no ant.exe)."""
+    the approval. Returns its exit code (127: no ant.exe). quiet (the app, no
+    console): nothing read from stdin, its output kept out of ours, and a time
+    limit, so an abandoned sign-in does not wait for ever."""
+    ant = ant_path()
+    if ant is None:
+        return 127
+    forget_cached_token()
+    extra = {"stdin": subprocess.DEVNULL, "capture_output": True, "timeout": LOGIN_TIMEOUT} if quiet else {}
+    try:
+        return run([str(ant), "auth", "login"], env=_env(), **extra).returncode
+    except (OSError, subprocess.SubprocessError):
+        return 1
+
+
+def logout(run=subprocess.run) -> int:
+    """`ant auth logout`: forget the sign-in for this Windows user. Returns its
+    exit code (127: no ant.exe)."""
     ant = ant_path()
     if ant is None:
         return 127
     forget_cached_token()
     try:
-        return run([str(ant), "auth", "login"], env=_env()).returncode
+        return run(
+            [str(ant), "auth", "logout"], env=_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=60
+        ).returncode
     except (OSError, subprocess.SubprocessError):
         return 1

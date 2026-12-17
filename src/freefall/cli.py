@@ -1266,8 +1266,10 @@ def _notes_json(args, cfg, store) -> int:
     return 0 if out["ok"] else 1
 
 
-def serve_notes(cfg: Config) -> list[str]:
-    """Adjust cfg for an unattended brain and say what changed, in plain words."""
+def serve_notes(cfg: Config, saved_keys: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Adjust cfg for an unattended brain and say what changed, in plain words.
+    `saved_keys`: the vendors whose key came from the Windows key store
+    (winkeys.load_into_environ), so the note says where the key really is."""
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
@@ -1289,8 +1291,7 @@ def serve_notes(cfg: Config) -> list[str]:
             f"{env} before starting this brain, or pick another model"
         )
     elif key_vendor is not None:
-        src = cfg.api_key_source(key_vendor)
-        notes.append(f"model {cfg.provider} uses {src}, from this environment")
+        notes.append(f"model {cfg.provider} uses {_key_source_words(cfg, key_vendor, saved_keys)}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:
@@ -1304,6 +1305,18 @@ def serve_notes(cfg: Config) -> list[str]:
     if cfg.stt_language:
         notes.append(f"spoken language: {language_name(cfg.stt_language)} ({cfg.stt_language})")
     return notes
+
+
+def _key_source_words(cfg: Config, key_vendor: str, saved_keys) -> str:
+    """Where the planner's key comes from, in words; never the key itself."""
+    src = cfg.api_key_source(key_vendor)
+    if src is None:
+        # _vendor_has_key passed without a key variable: only the Claude
+        # Console sign-in does that (Anthropic's own API, Windows).
+        return "your Claude Console sign-in (no API key)"
+    if key_vendor in saved_keys:
+        return f"the {key_vendor} key saved for this Windows user (as {src})"
+    return f"{src}, from this environment"
 
 
 def interpreter_line(executable: str | None = None, prefix: str | None = None, base_prefix: str | None = None) -> str:
@@ -1382,7 +1395,7 @@ def cmd_serve(args):
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)
-    for note in serve_notes(cfg):
+    for note in serve_notes(cfg, saved_keys):
         print(f"note: {note}", flush=True)
     from .audio import local_speech
 

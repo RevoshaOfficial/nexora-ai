@@ -1,7 +1,7 @@
 """Windows: keep an installed Freefall up to date from its GitHub releases.
 
-freefall.cmd (the Start menu entry) runs `python -I -B -m freefall.winupdate`
-before it starts a brain. This asks GitHub once (freefall.update.check, one GET
+The Freefall app (Freefall.exe, the Start menu entry) and the terminal launcher
+freefall.cmd run `python -I -B -m freefall.winupdate` before they start a brain. This asks GitHub once (freefall.update.check, one GET
 with no user or machine id) whether a signed, newer release has a build for this
 PC. When one has:
 
@@ -10,9 +10,9 @@ PC. When one has:
    key shipped in this build (freefall.update.download);
 2. it starts the setup program in its own window, passive (a progress bar, no
    questions; Windows asks for permission once), and reopens Freefall when the
-   install is done;
-3. it exits with APPLYING, and freefall.cmd closes, so nothing runs from the
-   install folder while the installer replaces it.
+   install is done (Freefall.exe; freefall.cmd in an install from before the app);
+3. it exits with APPLYING, and the app (or freefall.cmd) closes, so nothing runs
+   from the install folder while the installer replaces it.
 
 Anything else (no network, GitHub limiting requests, no release, a refused
 download) prints one line and exits 0: Freefall starts as usual and checks again
@@ -25,6 +25,12 @@ updates, or a checkout): no check.
 
 With --notify-only (a brain is already running from the install folder, so it
 cannot be replaced now) it only says that an update is waiting.
+
+The Freefall app (Freefall.exe, no console) runs it hidden: --check-json prints
+one JSON object, {"status": "available"|"current"|"skipped", "version",
+"current", "detail"}, and downloads nothing; --hidden applies an update like the
+default does, but the installer's helper script runs without a console window
+(the installer shows its own progress) and the app quits on APPLYING.
 """
 
 from __future__ import annotations
@@ -63,7 +69,11 @@ if not "%CODE%"=="0" if not "%CODE%"=="3010" (
   timeout /t 5 /nobreak >nul
 )
 del "%~dp0%~1" >nul 2>&1
-start "Freefall" /d "%~2" "%~2\\freefall.cmd"
+if exist "%~2\\Freefall.exe" (
+  start "" /d "%~2" "%~2\\Freefall.exe"
+) else (
+  start "Freefall" /d "%~2" "%~2\\freefall.cmd"
+)
 """
 
 
@@ -98,15 +108,16 @@ def _clear(folder: Path) -> None:
                 pass
 
 
-def start_install(setup: Path, folder: Path) -> None:
-    """Start the setup program through APPLY_SCRIPT in a window of its own."""
+def start_install(setup: Path, folder: Path, *, hidden: bool = False) -> None:
+    """Start the setup program through APPLY_SCRIPT in a window of its own, or
+    with no window (hidden: the app; the installer shows its own progress)."""
     script = setup.parent / APPLY_SCRIPT
     script.write_bytes(APPLY_TEXT.replace("\r\n", "\n").replace("\n", "\r\n").encode("ascii"))
     comspec = os.environ.get("ComSpec") or "cmd.exe"
     # /s: cmd drops the outer quotes and keeps the rest as written, so the
     # quoted paths (spaces, &) reach the script intact.
     command = f'"{comspec}" /d /s /c ""{script}" {setup.name} "{folder}""'
-    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW" if hidden else "CREATE_NEW_CONSOLE", 0)
     subprocess.Popen(command, cwd=str(setup.parent), creationflags=flags, close_fds=True)
 
 
@@ -125,23 +136,35 @@ def _progress():
 def run(argv: list[str] | None = None, environ: dict | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m freefall.winupdate", description=__doc__.splitlines()[0])
     p.add_argument("--notify-only", action="store_true", help="only say whether an update is waiting")
+    p.add_argument("--check-json", action="store_true", help="only check; one JSON object on stdout (the app)")
+    p.add_argument("--hidden", action="store_true", help="start the installer with no console window (the app)")
     p.add_argument("--install-dir", type=Path, help="default: the folder this python.exe was installed in")
     args = p.parse_args(argv)
     env = os.environ if environ is None else environ
+    report = _json_report if args.check_json else (lambda **_: None)
     if env.get(OPT_OUT_ENV):
+        report(status="skipped", detail=f"{OPT_OUT_ENV} is set")
         return 0
     folder = args.install_dir or install_dir()
     current = installed_version(folder)
     if current is None:
+        report(status="skipped", detail="no version.txt: not an installed Freefall")
         return 0
     try:
         info = update.check(current, timeout=CHECK_TIMEOUT)
     except update.UpdateError as exc:
-        print(f"Update check skipped: {exc}")
+        if args.check_json:
+            report(status="skipped", current=current, detail=str(exc))
+        else:
+            print(f"Update check skipped: {exc}")
         return 0
     if info.get("status") != "available":
+        report(status="current", current=current)
         return 0
     new = info["version"]
+    if args.check_json:
+        report(status="available", version=new, current=current, detail=info.get("notes_url"))
+        return 0
     if args.notify_only:
         print(f"Freefall {new} is available (you have {current}). To install it, close the")
         print('"Freefall brain" window and open Freefall from the Start menu again.')
@@ -161,12 +184,18 @@ def run(argv: list[str] | None = None, environ: dict | None = None) -> int:
     print()
     setup = Path(out["path"])
     try:
-        start_install(setup, folder)
+        start_install(setup, folder, hidden=args.hidden)
     except OSError as exc:
         print(f"Could not start the update ({exc}). Freefall starts as it is.")
         return 0
     print("The update installs in its own window; Freefall reopens when it is done.")
     return APPLYING
+
+
+def _json_report(*, status: str, version: str | None = None, current: str | None = None, detail=None) -> None:
+    import json
+
+    print(json.dumps({"status": status, "version": version, "current": current, "detail": detail}, ensure_ascii=True))
 
 
 def main() -> int:

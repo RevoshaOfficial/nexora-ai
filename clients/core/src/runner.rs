@@ -152,6 +152,61 @@ pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks
     Ok(lines)
 }
 
+/// What happens during a run, as it happens, for a client with a window (the
+/// Windows app): the same run as [`run_with_output`], whose text lines stay as
+/// they are.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RunEvent {
+    /// Connected: the session id, the brain and the planner it uses.
+    Session {
+        session: String,
+        brain: String,
+        provider: Option<String>,
+    },
+    /// The task was sent to the brain.
+    Submitted,
+    /// The brain's status line ("Thinking", "Paused", ...).
+    Label(String),
+    /// Commands the brain sent, in order: (cmd_id, line).
+    Commands(Vec<(String, String)>),
+    /// A command finished (run, refused, or dropped by a stop).
+    Result {
+        cmd_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    /// What Freefall says to the user.
+    Say(String),
+    /// The brain's task: its state ("active", "done", "stopped") and title.
+    Task { state: String, title: String },
+    /// An error the brain reported.
+    BrainError { code: String, message: String },
+    /// Esc twice (or the app's Stop, which is the same): everything stopped.
+    Stopped,
+}
+
+impl RunEvent {
+    /// The run events a brain event makes (none for most).
+    pub fn from_brain(event: &BrainEvent) -> Option<RunEvent> {
+        Some(match event {
+            BrainEvent::Label(l) => RunEvent::Label(l.label.clone()),
+            BrainEvent::Commands(c) => {
+                RunEvent::Commands(c.cmds.iter().map(|c| (c.cmd_id.clone(), c.line.clone())).collect())
+            }
+            BrainEvent::Say(s) => RunEvent::Say(s.text.clone()),
+            BrainEvent::TaskUpdated(t) => RunEvent::Task {
+                state: t.state.clone(),
+                title: t.title.clone(),
+            },
+            BrainEvent::Error(e) => RunEvent::BrainError {
+                code: e.code.clone(),
+                message: e.message.clone(),
+            },
+            _ => return None,
+        })
+    }
+}
+
 /// [`run_with`] that hands each line to `output` as it comes, so command
 /// results and replies stay visible even when the task fails.
 pub fn run_with_output(
@@ -159,7 +214,19 @@ pub fn run_with_output(
     a: &Args,
     backends: Backends,
     hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_events(client_name, a, backends, hooks, output, |_| {})
+}
+
+/// [`run_with_output`] that also reports each [`RunEvent`] as it happens.
+pub fn run_with_events(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
     mut output: impl FnMut(String),
+    mut events: impl FnMut(RunEvent),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
@@ -190,13 +257,19 @@ pub fn run_with_output(
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
+    events(RunEvent::Session {
+        session: created.session.clone(),
+        brain: created.brain.clone(),
+        provider: created.provider.clone(),
+    });
     c.capture_once()?;
     let outcome = match &a.text {
         None => Ok(()), // a connection check
         Some(text) => {
             c.send_text(text)?;
+            events(RunEvent::Submitted);
             let start = Instant::now();
-            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed(), &mut events)
         }
     };
     // Exit: let go of anything the agent still holds (the Drop does it too,
@@ -230,8 +303,24 @@ fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    events: &mut dyn FnMut(RunEvent),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let mut reported = c.results.len();
+    // Results since the last call, in order; then Stopped once the session is.
+    let mut report = |c: &Client<T>, events: &mut dyn FnMut(RunEvent)| {
+        for r in &c.results[reported..] {
+            events(RunEvent::Result {
+                cmd_id: r.cmd_id.clone(),
+                ok: r.ok,
+                error: r.error.clone(),
+            });
+        }
+        reported = c.results.len();
+        if c.stopped() {
+            events(RunEvent::Stopped);
+        }
+    };
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -239,9 +328,18 @@ fn wait_for_task<T: Transport>(
         }
         c.poll_user()?;
         if c.stopped() {
+            report(c, events);
             return Ok(());
         }
-        let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        let pumped = c.pump(remaining.min(Duration::from_millis(100)));
+        // A batch runs inside pump: say what came before what it did.
+        if let Ok(Some(e)) = &pumped
+            && let Some(run_event) = RunEvent::from_brain(e)
+        {
+            events(run_event);
+        }
+        report(c, events);
+        let event = pumped?;
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
@@ -304,7 +402,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), &mut |_| {});
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -313,6 +411,99 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn a_run_reports_what_happens_in_order() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, _h) = fakes::backends(None);
+        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+        let mut n = 0;
+        let mut send = |kind: &str, data: serde_json::Value| {
+            n += 1;
+            brain.send_text(encode(kind, Some("s_1"), 0.0, n, &data)).unwrap();
+        };
+        send(ev::SESSION_CREATED, json!({"session": "s_1", "brain": "test"}));
+        c.start(Duration::from_secs(1)).unwrap();
+        send(ev::LABEL_UPDATED, json!({"label": "Thinking"}));
+        send(
+            ev::COMMANDS,
+            json!({"cmds": [{"cmd_id": "c1", "line": "wait 1"}, {"cmd_id": "c2", "line": "bogus line"}]}),
+        );
+        send(ev::SAY, json!({"text": "Done."}));
+        send(ev::ERROR, json!({"code": "x", "message": "y"}));
+        send(ev::TASK_UPDATED, json!({"task_id": 1, "state": "done", "title": "Test"}));
+        let mut got = Vec::new();
+        let outcome = wait_for_task(&mut c, Duration::from_secs(5), Instant::now().elapsed_fn(), &mut |e| got.push(e));
+        assert_eq!(outcome, Ok(()));
+        let commands = got.iter().position(|e| matches!(e, RunEvent::Commands(_))).unwrap();
+        assert_eq!(got[0], RunEvent::Label("Thinking".into()));
+        assert_eq!(
+            got[commands],
+            RunEvent::Commands(vec![("c1".into(), "wait 1".into()), ("c2".into(), "bogus line".into())])
+        );
+        let results: Vec<_> = got
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::Result { cmd_id, ok, .. } => Some((cmd_id.as_str(), *ok)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, [("c1", true), ("c2", false)]);
+        assert!(got.contains(&RunEvent::Say("Done.".into())));
+        assert!(got.contains(&RunEvent::BrainError {
+            code: "x".into(),
+            message: "y".into()
+        }));
+        assert_eq!(
+            got.last(),
+            Some(&RunEvent::Task {
+                state: "done".into(),
+                title: "Test".into()
+            })
+        );
+        assert!(!got.contains(&RunEvent::Stopped));
+    }
+
+    #[test]
+    fn esc_twice_reports_stopped_once() {
+        use crate::protocol::{encode, ev};
+        use crate::safety::{UserEvent, UserEventKind};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, _h) = fakes::backends(None);
+        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &json!({"session": "s_1", "brain": "t"})))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        let esc = |t| UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t,
+        };
+        let mut pending = vec![esc(1.0), esc(1.1)];
+        c.set_user_monitor(Box::new(move || std::mem::take(&mut pending)));
+        let mut got = Vec::new();
+        let outcome = wait_for_task(&mut c, Duration::from_secs(5), Instant::now().elapsed_fn(), &mut |e| got.push(e));
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(got, [RunEvent::Stopped]);
+    }
+
+    trait ElapsedFn {
+        fn elapsed_fn(self) -> impl FnMut() -> Duration;
+    }
+
+    impl ElapsedFn for Instant {
+        fn elapsed_fn(self) -> impl FnMut() -> Duration {
+            move || self.elapsed()
+        }
     }
 
     #[test]
