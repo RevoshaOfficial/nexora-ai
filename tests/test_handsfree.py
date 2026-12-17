@@ -241,3 +241,20 @@ def test_handsfree_keeps_an_in_phrase_pause_and_finishes_after_half_a_second():
             await session.close()
 
     asyncio.run(check())
+
+
+def test_handsfree_failure_never_replays_a_previous_push_to_talk_recording():
+    async def check():
+        session = Session(Config())
+        session.transcribe = AsyncMock(side_effect=OSError("synthetic input failure"))
+        session.emit = AsyncMock()
+        try:
+            await session.listen(VOICE, handsfree=True)
+            (kind,) = session.emit.await_args.args
+            detail = session.emit.await_args.kwargs
+            assert kind == "error" and detail["code"] == "audio"
+            assert not detail.get("speech_fallback")
+        finally:
+            await session.close()
+
+    asyncio.run(check())

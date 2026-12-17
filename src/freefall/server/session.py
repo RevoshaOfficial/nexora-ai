@@ -767,7 +767,7 @@ class Session:
                 ),
                 f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
                 "a speech model on this Mac in Settings > Voice. You can still type.",
-                fallback=True,
+                fallback=not handsfree,
             )
         except SpeechOff:
             # public #1220: a local planner sends no voice to a hosted service.
@@ -776,7 +776,7 @@ class Session:
                 "Your model runs on this computer, so push to talk does not send your voice to a hosted "
                 "speech service. Pick a speech model on this computer in Settings > Voice, or set stt to "
                 "choose one. Nothing was sent. You can still type.",
-                fallback=True,
+                fallback=not handsfree,
             )
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
@@ -786,7 +786,9 @@ class Session:
                 f"{exc.limit_s:.0f} s at a time. Nothing was sent. Say it in shorter parts, or type it.",
             )
         except LocalSpeechError as exc:
-            await self.audio_error(_fit(str(exc), "Speech model not ready. See Settings."), exc.detail, fallback=True)
+            await self.audio_error(
+                _fit(str(exc), "Speech model not ready. See Settings."), exc.detail, fallback=not handsfree
+            )
         except MissingKey as exc:
             # Speech was recognized; the model has no key. Same code and words
             # as a typed request, so the app can send the user to Settings.
@@ -796,7 +798,7 @@ class Session:
             await self.audio_error(
                 failure or _transcription_error(self.cfg.stt, exc),
                 f"{type(exc).__name__}: {exc}"[:300],
-                fallback=failure is None,  # only when transcription itself failed
+                fallback=failure is None and not handsfree,  # only when transcription itself failed
             )
 
     async def audio_error(self, short: str, detail: str, fallback: bool = False) -> None:
