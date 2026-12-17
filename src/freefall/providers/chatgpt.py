@@ -9,7 +9,9 @@ What Freefall does and does not do here:
 - It finds `codex` in the usual install folders, then absolute PATH folders
   (never empty, relative or current-folder entries), or takes an absolute
   `codex_bin` / FREEFALL_CODEX_BIN. The file and its folder must be owned by
-  root or the user and not writable by others. It never installs or downloads
+  root or the user and not writable by others (on Windows: owned by SYSTEM,
+  Administrators or the user, with no write access for Everyone or Users).
+  It never installs or downloads
   it, and every Codex command runs with that one path, a trimmed environment
   (no API keys) and the home or an empty folder as working folder.
 - It never reads, copies or forwards the user's Codex credentials. It only
@@ -41,6 +43,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -180,22 +183,168 @@ def _candidate_dirs(home: Path) -> list[str]:
         str(home / ".volta/bin"),
         str(home / ".cargo/bin"),
     ]
+    if sys.platform == "win32":
+        # The standalone Windows installer's visible bin folder.
+        local = os.environ.get("LOCALAPPDATA")
+        base = Path(local) if local else home / "AppData" / "Local"
+        dirs.insert(0, str(base / "Programs" / "OpenAI" / "Codex" / "bin"))
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
     return dirs
 
 
+def _binary_names(name: str = "codex") -> list[str]:
+    """File names to try for a CLI called `name` in one folder."""
+    if sys.platform == "win32" and not name.lower().endswith(".exe"):
+        return [f"{name}.exe", name]
+    return [name]
+
+
+def _win32_ownership_supported() -> bool:
+    """True when the native Windows owner/DACL check below can run."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        ctypes.windll.advapi32
+        ctypes.windll.kernel32
+    except (AttributeError, OSError):
+        return False
+    return True
+
+
+# Windows trust, the native form of the POSIX check: owned by SYSTEM, the
+# Administrators group or this user, and the DACL grants no write access to
+# Everyone, Authenticated Users or Users. A deny ACE that happens to cancel
+# an allow ACE still counts as writable here (fail closed). stdlib ctypes
+# only, like cli.py's IsUserAnAdmin.
+_WIN32_TRUSTED_OWNERS = {"S-1-5-18", "S-1-5-32-544"}  # SYSTEM, Administrators
+_WIN32_UNTRUSTED_SIDS = {"S-1-1-0", "S-1-5-11", "S-1-5-32-546"}  # Everyone, Authenticated Users, Users
+_WIN32_WRITE_MASK = 0x10000000 | 0x40000000 | 0x00040000 | 0x00080000 | 0x00010000 | 0x0002 | 0x0010 | 0x0100 | 0x0040
+_win32_state: dict[str, Any] = {}
+
+
+def _win32_api() -> dict[str, Any]:
+    if "advapi32" not in _win32_state:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        advapi32, kernel32 = ctypes.windll.advapi32, ctypes.windll.kernel32
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        kernel32.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+        kernel32.OpenProcessToken.restype = wt.BOOL
+        kernel32.GetCurrentProcess.restype = wt.HANDLE
+        advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.LPWSTR)]
+        advapi32.ConvertSidToStringSidW.restype = wt.BOOL
+        advapi32.GetTokenInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD)]
+        advapi32.GetTokenInformation.restype = wt.BOOL
+        advapi32.GetNamedSecurityInfoW.argtypes = [
+            wt.LPCWSTR,
+            ctypes.c_int,
+            wt.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.GetNamedSecurityInfoW.restype = wt.DWORD
+        _win32_state.update(advapi32=advapi32, kernel32=kernel32, wt=wt, me=None, me_done=False)
+    return _win32_state
+
+
+def _win32_sid_string(state: dict[str, Any], sid_ptr: int) -> str | None:
+    import ctypes
+
+    wt = state["wt"]
+    text = wt.LPWSTR()
+    if not state["advapi32"].ConvertSidToStringSidW(ctypes.c_void_p(sid_ptr), ctypes.byref(text)):
+        return None
+    out = text.value
+    state["kernel32"].LocalFree(ctypes.cast(text, ctypes.c_void_p).value)
+    return out
+
+
+def _win32_current_user_sid(state: dict[str, Any]) -> str | None:
+    if state["me_done"]:
+        return state["me"]
+    state["me_done"] = True
+    import ctypes
+
+    wt = state["wt"]
+    token = wt.HANDLE()
+    if not state["kernel32"].OpenProcessToken(state["kernel32"].GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        return None
+    try:
+        needed = wt.DWORD(0)
+        state["advapi32"].GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))  # TokenUser: probe the size
+        buf = ctypes.create_string_buffer(needed.value)
+        if not state["advapi32"].GetTokenInformation(token, 1, buf, needed, ctypes.byref(needed)):
+            return None
+        state["me"] = _win32_sid_string(state, ctypes.c_void_p.from_address(ctypes.addressof(buf)).value)
+        return state["me"]
+    finally:
+        state["kernel32"].CloseHandle(token)
+
+
+def _safe_owner_win32(path: Path) -> bool:
+    try:
+        path.stat()
+    except OSError:
+        return False
+    try:
+        import ctypes
+
+        state = _win32_api()
+        advapi32 = state["advapi32"]
+        owner, dacl, sec = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        if advapi32.GetNamedSecurityInfoW(str(path), 1, 0x00000001 | 0x00000004, ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(sec)) != 0:
+            return False
+        try:
+            if not owner.value or not dacl.value:  # no owner, or a NULL DACL (everyone may do anything)
+                return False
+            me = _win32_current_user_sid(state)
+            if _win32_sid_string(state, owner.value) not in _WIN32_TRUSTED_OWNERS | ({me} if me else set()):
+                return False
+            base, count = dacl.value, ctypes.c_uint16.from_address(dacl.value + 4).value
+            off = 8  # past the ACL header (revision, sbz, size, count, sbz)
+            for _ in range(count):
+                ace_type = ctypes.c_ubyte.from_address(base + off).value
+                ace_size = ctypes.c_uint16.from_address(base + off + 2).value
+                if ace_size == 0:
+                    return False
+                # ACCESS_ALLOWED_ACE: header + mask, then the SID. The object
+                # form adds two GUIDs before the SID.
+                sid_off = {0: 8, 5: 40}.get(ace_type)
+                if sid_off is not None and ace_size > sid_off:
+                    mask = ctypes.c_uint32.from_address(base + off + 4).value
+                    if mask & _WIN32_WRITE_MASK and _win32_sid_string(state, base + off + sid_off) in _WIN32_UNTRUSTED_SIDS:
+                        return False
+                off += ace_size
+            return True
+        finally:
+            if sec.value:
+                state["kernel32"].LocalFree(sec)
+    except Exception:
+        return False  # fail closed: a check that cannot run cannot establish trust
+
+
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
-        return (
-            "Freefall could not find a trusted Codex CLI because file ownership checks "
-            "are unavailable on this platform. Choose another provider."
-        )
-    return None
+    """The platform's ownership check, or why trust cannot be established."""
+    if hasattr(os, "getuid") or _win32_ownership_supported():
+        return None
+    return (
+        "Freefall could not find a trusted Codex CLI because file ownership checks "
+        "are unavailable on this platform. Choose another provider."
+    )
 
 
 def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    if _win32_ownership_supported():
+        return _safe_owner_win32(path)
     if ownership_issue():
         return False
     try:
@@ -260,9 +409,10 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
+        for binary in _binary_names():
+            found = trusted_executable(os.path.join(folder, binary))
+            if found:
+                return found
     return None
 
 
@@ -274,6 +424,10 @@ _ENV_KEEP = {
     "LOGNAME",
     "SHELL",
     "TMPDIR",
+    "USERPROFILE",  # Windows: Codex resolves its home folder from USERPROFILE
+    "TEMP",
+    "TMP",  # Windows: Codex's sqlite state uses these for its temp files
+    "SYSTEMROOT",  # Windows: Codex's network stack loads system TLS from here
     "LANG",
     "TERM",
     "CODEX_HOME",
@@ -289,6 +443,7 @@ _ENV_KEEP = {
     "all_proxy",
     "__CF_USER_TEXT_ENCODING",
 }
+_ENV_KEEP_UPPER = {name.upper() for name in _ENV_KEEP}
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
@@ -296,7 +451,10 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    # Windows environment names are case-insensitive and usually stored
+    # upper-case (SYSTEMROOT), so match the keep-list without case there.
+    win32 = sys.platform == "win32"
+    out = {k: v for k, v in env.items() if k in _ENV_KEEP or (win32 and k.upper() in _ENV_KEEP_UPPER) or k.startswith("LC_")}
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),

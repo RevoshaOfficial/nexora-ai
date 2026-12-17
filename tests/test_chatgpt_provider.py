@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import stat
+import subprocess
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -31,9 +32,9 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+# Windows trusts a Codex by owner and DACL, but the stub below runs by
+# shebang, which Windows cannot execute.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the Codex stub runs by shebang, which Windows cannot execute")
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +52,7 @@ def codex(tmp_path, monkeypatch):
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
     if sys.platform == "win32":
-        pytest.skip("no Codex is trusted on Windows yet")
+        pytest.skip("the stub runs by shebang, which Windows cannot execute")
     exe = tmp_path / "bin" / "codex"
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
@@ -119,9 +120,11 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """With no ownership check (no getuid, no native Windows check), neither
+    discovery nor an explicit path can establish trust."""
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.setattr(chatgpt, "_win32_ownership_supported", lambda: False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", str(exe.parent))
     monkeypatch.delenv("FREEFALL_CODEX_BIN", raising=False)
@@ -139,6 +142,32 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
     assert chatgpt_plan_check(Config(provider="chatgpt:"), status=unexpected_status) == (line, fix)
     with pytest.raises(ProviderError, match="ownership"):
         collect(get_provider("codex:", cfg))
+
+
+win32_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows owner/DACL trust check")
+
+
+@win32_only
+def test_win32_safe_owner_refuses_everyone_writable(tmp_path):
+    exe = make_exe(tmp_path / "bin/codex.exe")
+    assert chatgpt.ownership_issue() is None
+    assert chatgpt._safe_owner(tmp_path / "bin")
+    assert chatgpt.trusted_executable(exe) == str(exe)
+    subprocess.run(["icacls", str(tmp_path / "bin"), "/grant", "Everyone:(F)"], check=True, capture_output=True)
+    try:
+        assert not chatgpt._safe_owner(tmp_path / "bin")
+        assert chatgpt.trusted_executable(exe) is None
+        assert chatgpt.find_codex(None, env={"PATH": str(tmp_path / "bin")}, home=tmp_path / "nobody") is None
+    finally:
+        subprocess.run(["icacls", str(tmp_path / "bin"), "/remove:g", "Everyone"], capture_output=True)
+    assert chatgpt._safe_owner(tmp_path / "bin")
+
+
+@win32_only
+def test_win32_find_codex_finds_exe_in_home(tmp_path):
+    home = tmp_path / "home"
+    exe = make_exe(home / ".local" / "bin" / "codex.exe")
+    assert chatgpt.find_codex(None, env={"PATH": ""}, home=home) == str(exe)
 
 
 @posix_only
