@@ -28,11 +28,29 @@ enum WindowFocus {
         let title = words(String(title.prefix(512)))
         if title == query { return 100 }
         if title.joined(separator: " ").containsWords(query) { return 90 }
-        var exact = 0
+        guard query.count <= title.count else { return 0 }
+        var unused = title, unmatched: [String] = []
         for word in query {
-            if title.contains(word) { exact += 1 }
-            else if !title.contains(where: { close(word, $0) }) { return 0 }
+            if let i = unused.firstIndex(of: word) { unused.remove(at: i) }
+            else { unmatched.append(word) }
         }
+        // A title word can stand in for only one misheard word. When two
+        // sound alike, allow an earlier match to move to its other candidate.
+        let choices = unmatched.map { word in unused.indices.filter { close(word, unused[$0]) } }
+        var owner = [Int?](repeating: nil, count: unused.count)
+        func assign(_ word: Int, seen: inout Set<Int>) -> Bool {
+            for index in choices[word] where seen.insert(index).inserted {
+                if let previous = owner[index], !assign(previous, seen: &seen) { continue }
+                owner[index] = word
+                return true
+            }
+            return false
+        }
+        for word in choices.indices {
+            var seen = Set<Int>()
+            if !assign(word, seen: &seen) { return 0 }
+        }
+        let exact = query.count - unmatched.count
         return 50 + 30 * exact / query.count
     }
 

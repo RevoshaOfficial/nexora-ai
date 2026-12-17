@@ -27,6 +27,19 @@ import Testing
         #expect(out.error == "stopped" && !raised)
     }
 
+    @Test func eachSpokenWordNeedsItsOwnWordInTheTitle() {
+        var raised = false
+        let short = WindowFocus.Candidate(title: "Grant notes archive") { _ in raised = true; return true }
+        for text in ["grant grant notes", "grand grant notes", "grand grand notes"] {
+            let out = WindowFocus.choose(WindowFocus.words(text), from: [short], mode: .drive, clock: SessionClock())
+            #expect(out.error == "window_not_found" && !raised)
+        }
+        // Reordered exact words and a one-letter transcription error still match.
+        #expect(WindowFocus.score(["grand", "grant", "notes"], title: "Notes — Grant Brand") > 0)
+        #expect(WindowFocus.score(["daily", "daill"], title: "Dails Dairy") > 0)
+        #expect(WindowFocus.score(["daill", "daily"], title: "Dails Dairy") > 0)
+    }
+
     @Test func stopDuringFocusVerificationEndsTheWait() {
         var current = true
         var reads = 0
