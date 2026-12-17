@@ -106,6 +106,11 @@ def normalize_absolute(x: float, y: float, left: int, top: int, width: int, heig
     return axis(x, left, width), axis(y, top, height)
 
 
+# Pause between typed characters, each in its own SendInput call. The value the
+# Windows client measured exact in 30 of 30 runs on Windows 11 Notepad
+# (clients/windows/src/keys.rs TYPE_GAP_MS, public #939).
+TYPE_GAP_S = 0.015
+
 # Canonical key names from act/keys.py -> Windows virtual-key codes.
 VK_NAMES: dict[str, int] = {}
 for _ch in "abcdefghijklmnopqrstuvwxyz":
@@ -176,16 +181,13 @@ EXTENDED_VKS = frozenset(
 BUTTON_DOWN = {"left": MOUSEEVENTF_LEFTDOWN, "right": MOUSEEVENTF_RIGHTDOWN, "middle": MOUSEEVENTF_MIDDLEDOWN}
 BUTTON_UP = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP, "middle": MOUSEEVENTF_MIDDLEUP}
 
-# Typed text goes out one character per SendInput call, with this pause after
-# each character. One batch of KEYEVENTF_UNICODE records dropped and repeated
-# characters in Windows 11 Notepad while SendInput reported every record as
-# sent (public #939). The Rust client now paces typing the same way; the
-# brain's own Windows backend sends the same records, so it does too.
-TYPE_GAP_MS = 15
-
 
 class WindowsBackend:
     name = "sendinput"
+    # The longest `type` line it takes: one character per TYPE_GAP_S makes
+    # 1,000 characters about 15 s, the Windows client's limit
+    # (server/dispatch.py WINDOWS_DRIVE_TYPE_CHARS). Executor refuses longer.
+    max_type_chars = 1_000
     # One unicode event per character so the executor checks the kill switch
     # and user takeovers between paced SendInput calls.
     type_chunk = 1
@@ -266,9 +268,15 @@ class WindowsBackend:
         if e.kind == "unicode":
             # Line breaks and tabs go as VK_RETURN / VK_TAB: most Windows controls
             # ignore a KEYEVENTF_UNICODE LF or TAB. Everything else is UTF-16 units.
+            # One character per SendInput call, TYPE_GAP_S apart (public #1260, as
+            # the Windows client since public #939): one burst of KEYEVENTF_UNICODE
+            # records dropped and repeated characters in Windows 11 Notepad while
+            # SendInput accepted every record. A surrogate pair stays in one call.
             text = (e.text or "").replace("\r\n", "\n")
-            for ch in text:
-                inputs: list[INPUT] = []
+            for n, ch in enumerate(text):
+                if n:
+                    time.sleep(TYPE_GAP_S)
+                inputs = []
                 vk = VK_NAMES["return"] if ch in ("\n", "\r") else VK_NAMES["tab"] if ch == "\t" else None
                 if vk is not None:
                     inputs.extend(self._vk_inputs(vk, up=False))
@@ -280,6 +288,7 @@ class WindowsBackend:
                         inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
                         inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
                 self._dispatch(inputs)
-                time.sleep(TYPE_GAP_MS / 1000.0)
+            if text:
+                time.sleep(0.004)
             return
         raise ValueError(f"unknown event kind {e.kind}")
