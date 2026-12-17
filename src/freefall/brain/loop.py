@@ -483,6 +483,10 @@ class Brain:
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
+        # Any line of this run that changes the app (MUTATING) ran: until then
+        # a done after an answer has nothing on screen to verify.
+        self._run_mutated = False
+        self._turn_answered = False  # this turn sent the user an answer (an answer card or say) past the checks
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
         self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
@@ -1362,9 +1366,11 @@ class Brain:
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
+            self._turn_answered = True
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
+            self._turn_answered = True
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
@@ -1810,7 +1816,7 @@ class Brain:
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
-                    self._turn_mutated = True
+                    self._turn_mutated = self._run_mutated = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
                     w = asyncio.create_task(self._watch_app_response(timing))
                     watchers.append(w)
@@ -1994,6 +2000,11 @@ class Brain:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+
+    def _answered_only(self) -> bool:
+        """This turn answered the user (answer card or say) and nothing in
+        the run has changed the app: a done here is not checked on screen."""
+        return self._turn_answered and not self._run_mutated
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
@@ -2360,7 +2371,7 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
-            self._inspected = self._showed = self._refused_turn = False
+            self._inspected = self._showed = self._refused_turn = self._turn_answered = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
@@ -2460,6 +2471,14 @@ class Brain:
                 # answers with a new request.
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
+                break
+            if self._done_summary is not None and self._answered_only():
+                # A question answered (answer or say, then done) by a run that
+                # never acted: the answer is the result, and no screenshot can
+                # show it. step_done would judge the app and often say no, and
+                # each "not done yet" sent the same answer card again (#1855).
+                result.status, result.summary = "done", self._done_summary
+                self._log("done_check", ok=True, reason="answered; nothing acted, so nothing on screen to verify")
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
