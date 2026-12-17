@@ -294,8 +294,11 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
-        if cmd.verb == "press" and (bundle := getattr(self, "browser_bundle", None)):
+        if cmd.verb in ("press", "type") and (bundle := getattr(self, "browser_bundle", None)):
             item["browser_bundle"] = bundle
+        if cmd.verb == "press" and (bundle := getattr(self, "edit_bundle", None)):
+            item["edit_bundle"] = bundle
+            item["scoped_kind"] = self.scoped_kind
         if getattr(self, "close_claude", False) and cmd.verb == "press":
             if cmd.args["keys"] != ["cmd", "w"]:
                 return ExecResult(cmd, error="claude_window_unavailable")

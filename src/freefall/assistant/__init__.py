@@ -68,6 +68,14 @@ class Router:
     def target(self, intent):
         if intent.kind == "song":
             return next((key.title() for key, path in self.songs.items() if path == intent.text), music.caption(intent.text))
+        if intent.kind == "find_text":
+            return "page text"
+        if intent.kind == "window":
+            return next(name.replace("_", " ") for name, (_, keys) in desktop.WINDOWS.items() if keys == intent.keys)
+        if intent.kind == "media":
+            return {"space": "play", "right": "next track", "left": "previous track"}[intent.keys[-1]]
+        if intent.kind == "edit":
+            return next(name.replace("_", " ") for name, keys in desktop.EDIT_KEYS.items() if keys == intent.keys)
         if intent.kind == "browser":
             return next(name.replace("_", " ") for name, keys in desktop.KEYS.items() if keys == intent.keys)
         if intent.kind == "search":
@@ -106,6 +114,8 @@ class Router:
         if not text.isprintable() or not text.strip() or re.match(r"type\s", text, re.I):
             return text
         request = self.phrases.get(norm(text), text)
+        if re.fullmatch(r"(?:please )?(?:toggle )?mute(?: (?:the )?(?:sound|volume|audio))?[.!?]*", request, re.I):
+            return "press mute"
         # Whisper sometimes spells out the dash or joins the verb to the site.
         if "blackboard" in self.websites and re.fullmatch(
             r"(?:please )?open(?:\s+dash\s+|\s*[-–—]\s*|\s+)(?:the )?black[\s-]*board[.!?]*", request, re.I
@@ -156,58 +166,74 @@ class Router:
         return hashlib.sha256(((bundle or "") + "\0" + " ".join(text.casefold().split())).encode()).digest()
 
     def acknowledge(self, text, intent, success):
-        key = self.cache_key(text, intent.text if intent.kind == "browser" else None)
+        browser = all(step.kind == "browser" for step in intent.steps or (intent,))
+        key = self.cache_key(text, (intent.steps or (intent,))[0].text if browser else None)
         self.cache.pop(key, None)
-        if success and (intent.kind == "browser" or intent.kind == "open" and intent.text in self.names.values()):
+        if success and (browser or intent.kind == "open" and intent.text in self.names.values()):
             self.cache[key] = intent
             if len(self.cache) > 128:
                 self.cache.popitem(last=False)
 
     async def classify(self, text, bundle=None):
-        # Only allow one explicitly named app. Never interpret UI content as a command.
-        if not self.settings["classifier"] or not (ROOT / "runtime/router.pid").exists():
+        # Only registered actions are candidates. Never interpret UI content as a command.
+        if not self.settings["classifier"] or re.search(r"https?://|@|\d{4,}", text, re.I):
             return None
-        if len(text) > 120 or COMPLEX.search(text) or not text.isprintable() or "?" in text:
+        if len(text) > 120 or not text.isprintable() or "?" in text:
+            return None
+        clauses = re.split(r",?\s+and(?: then)?\s+", text, flags=re.I)
+        if len(clauses) > 4 or any(COMPLEX.search(part) for part in clauses):
             return None
         candidates = {
             app for name, app in self.names.items() if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.I)
         }
-        if re.search(r"\b(?:don['’]t|cancel|avoid|stop|password|secret|token|dictate|paste|close|quit)\b", text, re.I):
+        if re.search(r"\b(?:don['’]t|cancel|avoid|stop|password|secret|token|dictate|paste|close|quit|payment|private|pin|passcode|clipboard|submit|download|buy|how|what|where|when|which|remove|replace|clear|erase)\b", text, re.I):
             return None
-        if not candidates and bundle and re.search(r"\btabs?\b", text, re.I):
-            choices = {name: desktop.action(name, bundle) for name in desktop.KEYS if name.endswith("_tab")}
-            prompt = "Select the requested browser tab action from " + ", ".join(choices) + "."
+        groups = [desktop.browser_choices(part, bundle) for part in clauses]
+        if not candidates and all(groups):
+            choices = {k: v for group in groups for k, v in group.items()}
+            prompt = "Select one browser action per clause, in order, from " + ", ".join(choices) + "."
             key = self.cache_key(text, bundle)
-        elif len(candidates) == 1 and not re.search(r"\btabs?\b", text, re.I):
+        elif len(clauses) == 1 and len(candidates) == 1 and not re.search(r"\btabs?\b", text, re.I):
             app = candidates.pop()
             choices = {"open": instant.Intent("open", text=app)}
             prompt = f"Is the user only asking to open or switch to {app}? Choose open."
             key = self.cache_key(text)
         else:
             return None
-        if key in self.cache and self.cache[key] in choices.values():
+        multi = len(clauses) > 1
+        cached = self.cache.get(key)
+        if cached and (cached in choices.values() or (
+            multi and len(cached.steps) == len(groups)
+            and all(step in group.values() for step, group in zip(cached.steps, groups))
+        )):
             self.cache.move_to_end(key)
             self.record("Local", cache_hit=True)
             return self.cache[key]
+        if not (ROOT / "runtime/router.pid").exists():
+            return None
+        field = "actions" if multi else "action"
+        schema = {"type": "string", "enum": [*choices, "pass"]}
+        if multi:
+            schema = {"type": "array", "items": schema, "minItems": len(clauses), "maxItems": len(clauses)}
         payload = {
             "model": "local",
             "messages": [
                 {
                     "role": "system",
-                    "content": f"{prompt} For questions, other actions, uncertainty or multiple steps choose pass. /no_think",
+                    "content": f"{prompt} For questions, other actions or uncertainty choose pass. /no_think",
                 },
                 {"role": "user", "content": text},
             ],
             "temperature": 0,
-            "max_tokens": 16,
+            "max_tokens": 48 if multi else 16,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
                     "name": "route",
                     "schema": {
                         "type": "object",
-                        "properties": {"action": {"type": "string", "enum": [*choices, "pass"]}},
-                        "required": ["action"],
+                        "properties": {field: schema},
+                        "required": [field],
                         "additionalProperties": False,
                     },
                 },
@@ -221,8 +247,14 @@ class Router:
                 res = await client.post(f"http://127.0.0.1:{PORT}/v1/chat/completions", json=payload)
                 res.raise_for_status()
                 data = json.loads(res.json()["choices"][0]["message"]["content"])
-                if isinstance(data, dict) and set(data) == {"action"}:
-                    return choices.get(data["action"])
+                if not isinstance(data, dict) or set(data) != {field}:
+                    return None
+                result = data[field]
+                if not multi:
+                    return choices.get(result)
+                if (isinstance(result, list) and len(result) == len(groups)
+                        and all(isinstance(name, str) and name in group for name, group in zip(result, groups))):
+                    return instant.Intent("sequence", steps=tuple(choices[name] for name in result))
         except (TimeoutError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             pass
         return None
@@ -303,11 +335,21 @@ class Router:
                 return instant.Intent("sequence", steps=steps)
         return None
 
-    async def route(self, text, *, table=None, local_ready=True, contextual=False, recent=None, **context):
+    async def route(self, text, *, table=None, local_ready=True, contextual=False, recent=None, editing=None, **context):
         started = time.monotonic()
         request = self.expand(text)
         bundle = desktop.browser(context.get("app")) if contextual else None
-        action = desktop.match(request, bundle, recent) if contextual and request.isprintable() else None
+        action = None
+        if contextual and request.isprintable():
+            if editing:
+                action = desktop.scoped_action(request, *editing)
+            action = action or desktop.match(request, bundle, recent)
+            if not action and bundle and not re.match(r"^(?:type|write|say|search|google|look up|play)\b", request, re.I):
+                parts = re.split(r",?\s+and(?: then)?\s+", request, flags=re.I)
+                if 2 <= len(parts) <= 4:
+                    steps = tuple(desktop.match(part, bundle) for part in parts)
+                    if all(step and step.kind == "browser" and step.text == bundle for step in steps):
+                        action = instant.Intent("sequence", steps=steps)
         if not action and request.isprintable():
             action = self.voice_action(request)
         if contextual and not action:
@@ -318,7 +360,11 @@ class Router:
                 play[1], re.I
             )):
                 paths = self.songs_for(play[1])
-                if len(paths) > 1:
+                artist = re.sub(r"^(?:(?:some |something |music |a song )?by |some )", "", play[1], flags=re.I)
+                tracks = music.matches(self.folders["music"], artist, artist=True) if not paths else ()
+                if tracks:
+                    action = instant.Intent("song", text=tracks[0])
+                elif len(paths) > 1:
                     artists = [Path(path).stem.split(" - ")[0][:32] for path in paths[:2]]
                     hint = " or ".join(artists) if len(set(artists)) > 1 else "which version"
                     action = instant.Intent("clarify", text=f"Several matches · {hint}? Say the title and artist.")

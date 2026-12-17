@@ -1118,3 +1118,100 @@ def test_library_wire_never_plans(router, monkeypatch, library):
             await s.start("play a missing song", user=True)
             assert "No MUSIC match" in (await until(ws, "live.transcript"))["text"]
     asyncio.run(asyncio.wait_for(go(), 5))
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("bring up a fresh tab", ["press cmd+t"]),
+    ("go back two pages", ["press cmd+["] * 2),
+    ("go forward four times", ["press cmd+]"] * 4),
+    ("restore that tab", ["press cmd+shift+t"]),
+    ("find the word deadline", ["press cmd+f", 'type "deadline"']),
+    ("go to the bottom", ["press end"]),
+    ("next page", ["press pagedown"]),
+    ("next tab and zoom in", ["press control+tab", "press cmd+="]),
+    ("Could you get another tab going and look up the weather in Durham?",
+     ['open "https://www.google.com/search?q=the+weather+in+Durham"']),
+    ("search for laptops under £800", ['open "https://www.google.com/search?q=laptops+under+%C2%A3800"']),
+    ("move this window to the left", ["press fn+control+left"]),
+    ("maximise this window", ["press fn+control+up"]),
+    ("minimize the window", ["press cmd+m"]),
+    ("toggle fullscreen", ["press control+cmd+f"]),
+    ("next window", ["press cmd+grave"]),
+    ("copy the selected text", ["press cmd+c"]),
+    ("paste it", ["press cmd+v"]),
+    ("select all", ["press cmd+a"]),
+    ("redo", ["press cmd+shift+z"]),
+    ("next song", ["press cmd+right"]),
+    ("previous track", ["press cmd+left"]),
+    ("mute", ["press mute"]),
+])
+def test_desktop_registry(router, text, expected):
+    from freefall.commands import parse_line, Command
+    router.classify = AsyncMock(side_effect=AssertionError)
+    intent, route, _ = asyncio.run(router.route(text, contextual=True, app="Firefox",
+                                               editing=("org.mozilla.firefox", "AXTextArea")))
+    assert route == "Native"
+    assert instant.plan(intent, 800, 600, None) == expected
+    assert all(isinstance(parse_line(line), Command) for line in expected)
+
+
+@pytest.mark.parametrize("actions,accepted", [
+    (["next_tab", "zoom_in"], True), (["zoom_in", "next_tab"], False),
+    (["next_tab"], False), (["next_tab", "shell"], False),
+    (["next_tab", "pass"], False), (["next_tab", "zoom_in"] * 3, False),
+])
+def test_qwen_bounded_plan(router, monkeypatch, actions, accepted):
+    (assistant.ROOT / "runtime/router.pid").touch()
+    post = AsyncMock(return_value=httpx.Response(
+        200, request=httpx.Request("POST", "http://127.0.0.1/"),
+        json={"choices": [{"message": {"content": json.dumps({"actions": actions})}}]}))
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    text = "jump one tab to the right and increase magnification"
+    intent, route, _ = asyncio.run(router.route(text, contextual=True, app="Firefox"))
+    assert post.await_count == 1
+    assert post.await_args.kwargs["json"]["response_format"]["json_schema"]["schema"]["properties"]["actions"]["maxItems"] == 2
+    if accepted:
+        assert route == "Local" and instant.plan(intent, 800, 600, None) == ["press control+tab", "press cmd+="]
+        router.acknowledge(text, intent, True)
+        assert asyncio.run(router.route(text, contextual=True, app="Firefox"))[0] == intent
+        assert post.await_count == 1
+    else:
+        assert route == "Spark" and not intent
+
+
+def test_scoped_edit_and_focus(router):
+    for bundle, role in [("com.apple.Terminal", "AXTextArea"), ("com.apple.Notes", None), (None, None)]:
+        assert asyncio.run(router.route("paste", contextual=True, editing=(bundle, role)))[0].kind == "clarify"
+    assert asyncio.run(router.route("find the settings button on this page", app="Firefox", contextual=True))[1] == "Spark"
+
+
+def test_artist_and_history(router, library):
+    from freefall.assistant import context
+    router.folders["music"] = str(library)
+    (library / "Artist - Track (Lyrics).mp3").touch()
+    (library / "Artist - Another (Instrumental).mp3").touch()
+    song = asyncio.run(router.route("play something by Artist", contextual=True))[0]
+    assert song.text.endswith("Track (Lyrics).mp3")
+    history = context.History()
+    for i in range(7):
+        history.remember(song, i)
+    assert len(history.actions) == 5 and "Artist" not in repr(history.actions)
+    assert history.last(66, None) is None and not history.actions
+
+
+def test_wire_focus_and_clear(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.update(["assistant.browser", "assistant.edit"])
+            s.state.update(frontmost_bundle="com.apple.Notes", ax_focus={"role": "AXTextArea"})
+            await s.start("select all", user=True)
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["edit_bundle"] == "com.apple.Notes" and cmd["scoped_kind"] == "edit"
+            await ack(ws, cmd)
+            await s.job
+            assert s.browser_history.actions
+            await s.start("clear context", user=True)
+            assert not s.browser_history.actions
+    asyncio.run(asyncio.wait_for(go(), 6))

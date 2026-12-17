@@ -838,6 +838,11 @@ class Session:
                 self.state.pop("ax_focus", None)
                 # The same for the front app's bundle id: a report without
                 # it (another app in front in Private mode) is unknown.
+                if (self.state.get("frontmost_app"), self.state.get("frontmost_bundle")) != (
+                    d.get("frontmost_app"), d.get("frontmost_bundle")
+                ):
+                    self.browser_history.actions.clear()
+                self.state.pop("frontmost_app", None)
                 self.state.pop("frontmost_bundle", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
@@ -1152,6 +1157,13 @@ class Session:
                 await self.stop()
                 return
             if self.owner:
+                if re.fullmatch(r"(?:clear|forget) (?:the |our )?(?:recent )?(?:context|conversation)[.!?]*", text, re.I):
+                    self.browser_history.actions.clear()
+                    self._history.clear()
+                    self.guide_history.clear()
+                    self.youtube_until = 0.0
+                    await self.assistant_notice("Recent context cleared")
+                    return
                 if re.fullmatch(r"(?:thank you|thanks)(?: so much| a lot)?(?:,? (?:yo )?chat)?[.!?]*", text, re.I):
                     self.youtube_until = 0.0
                     # Never turn social feedback into approval of a pending action.
@@ -1240,15 +1252,20 @@ class Session:
                         table = None
                 contextual = (self.owner and "assistant.browser" in self.capabilities
                               and not self.target_app and not self.private_capture and not self.local)
+                editing = None
                 if contextual:
                     reported = self.state.get("frontmost_bundle")
+                    if "assistant.edit" in self.capabilities:
+                        focus = self.state.get("ax_focus")
+                        role = focus.get("role") if isinstance(focus, dict) else None
+                        editing = (reported if isinstance(reported, str) else None, role)
                     context["app"] = desktop.browser(reported) or (app if not reported or not desktop.browser(app) else None)
                 bundle = desktop.browser(context["app"]) if contextual else None
                 if (mode or self.mode) != self.mode or self.mode not in ("drive", "background"):
                     self.browser_history.actions.clear()
                 recent = self.browser_history.last(time.monotonic(), bundle)
                 intent, route, text = await router.route(
-                    text, contextual=contextual, recent=recent,
+                    text, contextual=contextual, recent=recent, editing=editing,
                     table=table, local_ready=not self.health or self.health.ready("local"), **context
                 )
                 if intent and intent.kind == "clarify":
@@ -1282,7 +1299,7 @@ class Session:
                                 await self.assistant_notice("Song unavailable · check your music folder")
                                 return
                     target = router.target(intent)
-                    verb = {"browser": "Running", "pause_media": "Pausing", "close_window": "Closing", "close_claude": "Closing",
+                    verb = {"window": "Running", "media": "Running", "edit": "Running", "browser": "Running", "pause_media": "Pausing", "close_window": "Closing", "close_claude": "Closing",
                             "press": "Adjusting", "song": "Playing", "sequence": "Running"}.get(intent.kind, "Opening")
                     detail = (
                         f"{verb} {target}…"
@@ -1498,6 +1515,8 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "find_unavailable": "the browser find field was not focused",
+        "edit_changed": "the active app or text field changed",
         "browser_changed": "bring the intended browser to the front and try again",
         "volume_unavailable": "this audio output does not support volume changes",
         "window_unavailable": "window changed or is unavailable",
@@ -1559,6 +1578,9 @@ class Session:
                 for step in intent.steps or (intent,):
                     if step.kind == "browser":
                         b.executor.browser_bundle = step.text
+                    elif step.kind in ("edit", "window", "media"):
+                        b.executor.edit_bundle = step.text
+                        b.executor.scoped_kind = step.kind
                 if intent.kind == "close_claude":
                     b.executor.close_claude = True
                     b.gate.close_claude = True
@@ -1613,11 +1635,12 @@ class Session:
             await self.task_crashed(t, exc)
         finally:
             if route and (router := assistant.current(self.cfg, self.platform)):
-                router.record(route, outcome=status)
+                router.record(route, outcome=status, action=intent.kind,
+                              reason=None if status == "done" else "dispatch_incomplete")
                 if b:
                     router.timings(route, b.timings)
                 if status == "done" and self.mode in ("drive", "background") and b and b.timings and b.timings[-1].dispatched_t:
-                    self.browser_history.remember((intent.steps or (intent,))[-1], time.monotonic())
+                    self.browser_history.remember(intent, time.monotonic())
                 if route == "Local":
                     router.acknowledge(
                         t.title,
@@ -1633,7 +1656,7 @@ class Session:
                         "+".join(intent.keys), "Shortcut sent"))
                 elif status == "done" and self.mode in ("drive", "background") and (target := router.target(intent)):
                     await self.assistant_notice(
-                        ({"pause_media": "Paused ", "close_window": "Closed ", "close_claude": "Closed ", "song": "Opened song · ", "sequence": "Done · "}.get(intent.kind, "Opened ") + target) + (" in the background" if self.mode == "background" else "")
+                        ({"window": "Done · ", "media": "Done · ", "edit": "Done · ", "browser": "Done · ", "pause_media": "Paused ", "close_window": "Closed ", "close_claude": "Closed ", "song": "Opened song · ", "sequence": "Done · "}.get(intent.kind, "Opened ") + target) + (" in the background" if self.mode == "background" else "")
                     )
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())

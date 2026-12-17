@@ -59,25 +59,31 @@ def aliases(stem):
 @lru_cache(maxsize=4)
 def index(folder, modified):
     tracks = {}
+    artists = {}
     for file in folder.iterdir():
         if (file.name.startswith(".") or file.suffix.lower() not in AUDIO or file.is_symlink()
                 or not file.is_file() or not file.name.isprintable() or len(str(file)) > 200):
             continue
+        parts = re.split(r"\s+[-–—|｜]\s+", file.stem.replace("_", " "), maxsplit=1)
+        if len(parts) == 2:
+            artists.setdefault(key(parts[0]), []).append(str(file))
         for alias, rank in aliases(file.stem):
             best, paths = tracks.get(alias, (0, set()))
             if rank > best:
                 tracks[alias] = (rank, {str(file)})
             elif rank == best:
                 paths.add(str(file))
-    return {name: tuple(sorted(paths)) for name, (_, paths) in tracks.items()}
+    titles = {name: tuple(sorted(paths)) for name, (_, paths) in tracks.items()}
+    return titles, {name: tuple(sorted(paths, key=lambda p: (bool(VERSION.search(key(Path(p).stem))), p)))
+                    for name, paths in artists.items()}
 
 
-def matches(folder, title):
+def matches(folder, title, *, artist=False):
     if not title.isprintable() or "/" in title or "\\" in title or len(title) > 200:
         return ()
     try:
         root = Path(folder).expanduser()
-        return index(root, root.stat().st_mtime_ns).get(key(title), ())
+        return index(root, root.stat().st_mtime_ns)[1 if artist else 0].get(key(title), ())
     except OSError:
         return ()
 

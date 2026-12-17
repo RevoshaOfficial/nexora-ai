@@ -392,9 +392,9 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return [f"scroll {x} {y} {intent.dx} {dy}"]
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
-    if k in ("press", "browser"):
+    if k in ("press", "browser", "edit", "window", "media"):
         return ["press " + "+".join(intent.keys)]
-    if k == "type":
+    if k in ("type", "find_text"):
         return ["type " + quote(intent.text)]
     if k == "sequence":
         return [line for step in intent.steps for line in plan(step, width, height, pointer)]
