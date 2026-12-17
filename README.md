@@ -54,6 +54,8 @@ Start in **Dry Run** to see what the assistant would do. Choose **Drive** when y
 
 Say **“Chat, when I say uni, I mean Blackboard”** and choose **Save** in the menu. Next time, say **“open uni.”** You can also edit `local/config/aliases.json` directly. The [example configuration](https://github.com/SnakeCherry/Yo-Chat/blob/main/scripts/assistant-defaults/aliases.json) includes app nicknames, folders and websites.
 
+When a prompt says **Say yes or no**, say **yes** to approve the displayed action or **no** to decline. Hold the talk keys, or answer directly during the hands-free follow-up window. Outside that window, use your wake phrase first. A prompt never turns on the microphone. For a task switch, **yes** interrupts the current task and **no** keeps it running. Choose **Do next** in the app to queue instead.
+
 In **Settings → Voice**, choose “Yo Chat” or “Hey Chat”, change the follow-up window or select apps that turn off hands-free listening. Anyone within earshot can trigger a voice command. Use push-to-talk for sensitive work.
 
 ## Built on Freefall

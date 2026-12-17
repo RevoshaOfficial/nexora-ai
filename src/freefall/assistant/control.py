@@ -84,8 +84,9 @@ class Choices:
         self.pending_request = assistant.request_id.get()
         self.pending = (token, kind, value, router, self.s.job)
         self.timer = asyncio.get_running_loop().call_later(30, lambda: asyncio.create_task(self.expire(token)))
-        await self.s.emit("assistant.offer", id=token, action=kind, title=title)
-        await self.s.assistant_notice(title + " · Choose in Freefall")
+        voice = self.s.voice_enabled() and not self.s.confirm_key
+        await self.s.emit("assistant.offer", id=token, action=kind, title=title, **({"voice": "yes"} if voice else {}))
+        await self.s.assistant_notice(title + (" · Say yes or no" if voice else " · Choose in Freefall"))
 
     async def expire(self, token):
         if self.pending and self.pending[0] == token:

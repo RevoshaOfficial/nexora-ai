@@ -56,6 +56,7 @@ public final class BuddyModel: ObservableObject {
         public var summary: String
         public var total: Double
         public var start: Double
+        public var voiceAnswers = false
         public var pausedFor: Double = 0
         public var hoverStart: Double?
         public func remaining(at time: Double) -> Double {
@@ -193,7 +194,7 @@ public final class BuddyModel: ObservableObject {
 
     /// Who answered the confirmation pill; logged with every approval.
     public enum ConfirmSource: String, Sendable {
-        case click, key
+        case click, key, voice
         case accessibility = "accessibility action"
         case program  // Freefall itself: a time-out, a state change, a demo
     }
@@ -222,10 +223,16 @@ public final class BuddyModel: ObservableObject {
         return injected
     }
 
-    public func requestConfirm(id: String, summary: String, countdown: Double) {
-        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+    public func requestConfirm(id: String, summary: String, countdown: Double, voiceAnswers: Bool = false) {
+        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), voiceAnswers: voiceAnswers)
         set(state: .waiting, text: "Waiting for you")
         Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+    }
+
+    func answerVoice(id: String, answer: String) {
+        guard let c = confirm, c.voiceAnswers, c.id == id, c.remaining(at: clock()) > 0,
+              answer == "yes" || answer == "no" else { return }
+        answerConfirm(answer == "yes", source: .voice)
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the

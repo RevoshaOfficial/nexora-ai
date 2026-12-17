@@ -271,6 +271,9 @@ struct PopoverView: View {
             if state.usesSpark {
                 if let title = state.assistantOffer["title"], let id = state.assistantOffer["id"], let action = state.assistantOffer["action"] {
                     Text(title).font(T.label).lineLimit(2)
+                    if state.assistantOffer["voice"] == "yes" {
+                        Text("Say yes or no").font(.caption)
+                    }
                     HStack {
                         Button(action) { state.session?.chooseAssistant(action, id: id) }
                         if action == "Switch task" {
