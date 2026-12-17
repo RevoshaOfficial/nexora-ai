@@ -3,7 +3,7 @@
   A WiX Burn bundle around the MSI that build-msi.ps1 just built (same
   architecture, x64 or arm64): a welcome page with a link to the license, a
   progress page, and a last page with a Launch button that opens Freefall
-  (freefall.cmd, the Start menu entry's target). Apps and features lists the
+  (Freefall.exe, the Start menu entry's target). Apps and features lists the
   bundle; it removes the MSI with it. Built by build-msi.ps1 with the pinned
   WiX and its Bal extension.
 
@@ -32,7 +32,7 @@
           LocalizationFile="$(sys.SOURCEFILEDIR)theme\FreefallDark.wxl"
           LogoFile="$(sys.SOURCEFILEDIR)theme\logo.png"
           LicenseUrl="LICENSE.txt"
-          LaunchTarget="[ProgramFiles64Folder]Freefall\freefall.cmd"
+          LaunchTarget="[ProgramFiles64Folder]Freefall\Freefall.exe"
           LaunchWorkingFolder="[ProgramFiles64Folder]Freefall"
           SuppressOptionsUI="yes"
           SuppressRepair="yes" />

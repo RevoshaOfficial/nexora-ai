@@ -6,8 +6,10 @@
 # (freefall.winupdate). Without the secret it stays a DRAFT for a maintainer
 # to read and publish, and installed apps do not see it.
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
-#   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (bundles the
-#                                   pinned python.org embeddable Python, signed by the PSF)
+#   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (the app,
+#                                   Freefall.exe, and the pinned python.org embeddable
+#                                   Python, signed by the PSF); check-msi.ps1 installs it
+#                                   and opens the installed app
 #   Freefall-windows-arm64.msi      the same, -Arch arm64, built on a windows-11-arm runner
 #   Freefall-windows-<arch>-setup.exe  the setup program around each MSI (Bundle.wxs)
 #   freefall-update.json(.sig)      the signed update manifest (Windows setup programs)

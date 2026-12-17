@@ -7,12 +7,16 @@
   installs the MSI silently and checks:
   - Apps and features lists Freefall (an uninstall entry named Freefall, with
     its version and the uninstall command);
-  - the Start menu entry "Freefall" points at freefall.cmd in the install folder;
+  - the Start menu entry "Freefall" points at Freefall.exe in the install folder;
   - the installed files are there, and the client and the bundled Python are
     native to the MSI's architecture (x64 or arm64);
   - when this machine can run them: the installed brain imports, with the
     parts of pywin32 that mcp uses, and the installed client connects to the
     installed brain (fake backends: no input hooks, nothing captured);
+  - and the installed app: Freefall.exe opens its window with no console
+    window, starts the installed brain hidden (the offline demo, from a
+    throwaway profile), and the brain ends with the app (its job object);
+    -Shots saves a screenshot of the app window;
   - removing it takes away the entry, the Start menu entry and the folder;
   - then the same for the setup .exe around it, when this machine can run it:
     a quiet install lists one visible Freefall in Apps and features (the
@@ -31,7 +35,9 @@ param(
   [ValidateSet("", "x64", "arm64")] [string] $Arch = "",
   # The setup .exe built with it. Default: Freefall-Setup-<version>-<arch>.exe
   # next to the MSI, checked when it is there.
-  [string] $Setup = ""
+  [string] $Setup = "",
+  # A folder for a screenshot of the installed app's window. Default: none.
+  [string] $Shots = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -89,6 +95,94 @@ function Invoke-Msiexec([string[]] $Arguments) {
 
 if (Get-AppsEntry) { throw "Freefall is already installed on this machine; this check needs a clean one" }
 
+Add-Type -Namespace FreefallCheck -Name Win -MemberDefinition @"
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+"@
+
+# Brain processes (python.exe serving freefall.cli) started from the install folder.
+function Get-InstalledBrain {
+  @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallDir) -and "$($_.CommandLine)" -match "freefall\.cli" })
+}
+
+function Get-ConsoleWindow {
+  @("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS") | ForEach-Object {
+    $h = [FreefallCheck.Win]::FindWindowW($_, $null)
+    if ($h -ne [IntPtr]::Zero -and [FreefallCheck.Win]::IsWindowVisible($h)) { $_ }
+  }
+}
+
+# The installed app, as the Start menu entry opens it, in a throwaway profile
+# set to the offline demo (no keys, no network model): its window, no console,
+# the installed brain started hidden, and that brain gone once the app ends.
+function Test-InstalledApp {
+  $AppProfile = Join-Path $Logs "app-profile"
+  if (Test-Path -LiteralPath $AppProfile) { Remove-Item -LiteralPath $AppProfile -Recurse -Force }
+  New-Item -ItemType Directory -Force -Path (Join-Path $AppProfile "Freefall") | Out-Null
+  [IO.File]::WriteAllText((Join-Path $AppProfile "Freefall\app.json"), '{"mode":"dry-run","demo":true,"consented":false}')
+  $ConsolesBefore = @(Get-ConsoleWindow)
+  $OldLocal = $env:LOCALAPPDATA
+  $env:LOCALAPPDATA = $AppProfile
+  try {
+    $App = Start-Process -FilePath (Join-Path $InstallDir "Freefall.exe") -WorkingDirectory $InstallDir -PassThru
+  } finally {
+    $env:LOCALAPPDATA = $OldLocal
+  }
+  try {
+    $Hwnd = [IntPtr]::Zero
+    for ($i = 0; $i -lt 60; $i++) {
+      Start-Sleep -Milliseconds 500
+      if ($App.HasExited) { throw "the installed Freefall.exe exited with $($App.ExitCode)" }
+      $Hwnd = [FreefallCheck.Win]::FindWindowW("Freefall.App.Window", $null)
+      if ($Hwnd -ne [IntPtr]::Zero -and [FreefallCheck.Win]::IsWindowVisible($Hwnd)) { break }
+    }
+    if ($Hwnd -eq [IntPtr]::Zero) { throw "the installed Freefall.exe showed no window within 30 s" }
+    Write-Host "installed app: its window is shown"
+    $Brains = @()
+    for ($i = 0; $i -lt 90 -and -not $Brains; $i++) {
+      Start-Sleep -Seconds 1
+      $Brains = @(Get-InstalledBrain)
+    }
+    if (-not $Brains) { throw "the installed app did not start the installed brain within 90 s" }
+    Write-Host "installed app: started the installed brain (pid $($Brains[0].ProcessId))"
+    $Log = Join-Path $AppProfile "Freefall\logs\brain.log"
+    for ($i = 0; $i -lt 60; $i++) {
+      if ((Test-Path -LiteralPath $Log) -and (Get-Content -LiteralPath $Log -Raw) -match "listening|ws://") { break }
+      Start-Sleep -Seconds 1
+    }
+    if (-not (Test-Path -LiteralPath $Log)) { throw "the installed app's brain wrote no brain.log" }
+    Write-Host "installed app: brain.log, last lines:"
+    Get-Content -LiteralPath $Log -Tail 5 | ForEach-Object { Write-Host "  $_" }
+    $NewConsoles = @(Get-ConsoleWindow | Where-Object { $_ -notin $ConsolesBefore })
+    if ($NewConsoles) { throw "a console window opened with the app: $($NewConsoles -join ', ')" }
+    Write-Host "installed app: no console window"
+    if ($Shots) {
+      Start-Sleep -Seconds 3
+      New-Item -ItemType Directory -Force -Path $Shots | Out-Null
+      [void][FreefallCheck.Win]::SetProcessDpiAwarenessContext([IntPtr](-4))
+      Add-Type -AssemblyName System.Drawing
+      $r = New-Object FreefallCheck.Win+RECT
+      [void][FreefallCheck.Win]::GetWindowRect($Hwnd, [ref]$r)
+      $Bmp = New-Object Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)
+      $G = [Drawing.Graphics]::FromImage($Bmp)
+      $G.CopyFromScreen($r.Left, $r.Top, 0, 0, $Bmp.Size)
+      $Bmp.Save((Join-Path $Shots "installed-app-$Arch.png"), [Drawing.Imaging.ImageFormat]::Png)
+      $G.Dispose(); $Bmp.Dispose()
+      Write-Host "installed app: screenshot in $Shots"
+    }
+  } finally {
+    if (-not $App.HasExited) { Stop-Process -Id $App.Id -Force }
+  }
+  # Killing the app closes its job object, which ends the brain with it.
+  for ($i = 0; $i -lt 20 -and (Get-InstalledBrain); $i++) { Start-Sleep -Milliseconds 500 }
+  if (Get-InstalledBrain) { throw "the installed brain outlived the app" }
+  Write-Host "installed app: the brain ended with the app"
+}
+
 Write-Host "install"
 Invoke-Msiexec @("/i", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'install.log')`"")
 
@@ -100,7 +194,7 @@ if ($Entry.Publisher -ne "Freefall") { throw "Apps and features: publisher '$($E
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("Freefall.exe", "freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 # Updates compare the release against this file (freefall.winupdate).
@@ -108,11 +202,18 @@ $Stamped = [IO.File]::ReadAllText((Join-Path $InstallDir "version.txt")).Trim()
 if ($Stamped -ne $Version) { throw "version.txt says '$Stamped', expected $Version" }
 Write-Host "version.txt: $Stamped"
 $WantMachine = @{ "x64" = 0x8664; "arm64" = 0xAA64 }[$Arch]
-foreach ($f in @("bin\freefall-windows.exe", "brain\python\python.exe", "brain\python\python313.dll", "brain\ant\ant.exe")) {
+foreach ($f in @("Freefall.exe", "bin\freefall-windows.exe", "brain\python\python.exe", "brain\python\python313.dll", "brain\ant\ant.exe")) {
   $m = Get-PeMachine (Join-Path $InstallDir $f)
   if ($m -ne $WantMachine) { throw ("{0} is machine 0x{1:X4}, not {2}" -f $f, $m, $Arch) }
 }
-Write-Host "native ${Arch}: the client and the bundled Python"
+Write-Host "native ${Arch}: the app, the client and the bundled Python"
+# The app is a Windows GUI program (subsystem 2): no console window opens.
+$AppBytes = [IO.File]::ReadAllBytes((Join-Path $InstallDir "Freefall.exe"))
+$PeAt = [BitConverter]::ToInt32($AppBytes, 0x3C)
+$Subsystem = [BitConverter]::ToUInt16($AppBytes, $PeAt + 24 + 68)
+if ($Subsystem -ne 2) { throw "Freefall.exe has subsystem $Subsystem, not 2 (Windows GUI)" }
+if ([Text.Encoding]::ASCII.GetString($AppBytes).Contains("FREEFALL_APP_TEST_DIR")) { throw "the installed Freefall.exe carries the test hook" }
+Write-Host "Freefall.exe: a GUI program, no test hook"
 
 # What a user types in a new CMD window finds both commands on PATH (public
 # #1105: freefall-brain.cmd was only in the install folder, not on PATH). A new
@@ -140,7 +241,7 @@ if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-$Want = Join-Path $InstallDir "freefall.cmd"
+$Want = Join-Path $InstallDir "Freefall.exe"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
 Write-Host "Start menu: Freefall -> $($Link.TargetPath)"
 
@@ -178,11 +279,14 @@ if ($CanRun) {
   } finally {
     if (-not $Brain.HasExited) { Stop-Process -Id $Brain.Id -Force }
   }
+
+  Test-InstalledApp
 } else {
   Write-Warning "this $HostArch machine cannot run $Arch programs: the brain and client were not started (run this on an $Arch machine)"
 }
 
 Write-Host "uninstall"
+Get-Process -Name "Freefall" -ErrorAction SilentlyContinue | Stop-Process -Force
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")
 if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
 if (Test-Path -LiteralPath $Shortcut) { throw "the Start menu entry is still there after uninstall" }
@@ -211,7 +315,7 @@ if (-not (Test-Path -LiteralPath $Setup)) {
   $Visible = @(Get-VisibleEntry)
   if ($Visible.Count -ne 1) { throw "setup .exe: expected one visible Freefall in Apps and features, found $($Visible.Count)" }
   if ($Visible[0].DisplayVersion -ne $Version) { throw "setup .exe: version $($Visible[0].DisplayVersion), expected $Version" }
-  foreach ($f in @("freefall.cmd", "bin\freefall-windows.exe", "brain\python\python.exe")) {
+  foreach ($f in @("Freefall.exe", "freefall.cmd", "bin\freefall-windows.exe", "brain\python\python.exe")) {
     if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "setup .exe: missing after install: $f" }
   }
   if (-not (Test-Path -LiteralPath $Shortcut)) { throw "setup .exe: no Start menu entry" }

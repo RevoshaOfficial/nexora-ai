@@ -9,7 +9,9 @@
   embeddable Python and every compiled dependency (win_amd64 or win_arm64
   wheels from the same hash lock).
 
-  1. cargo build --locked --release of freefall-windows for the -Arch target.
+  1. cargo build --locked --release of the client for the -Arch target: the
+     app (Freefall.exe, in the install folder; the Start menu entry) and the
+     command-line client (bin\freefall-windows.exe).
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -91,18 +93,22 @@ Write-Host "1/5 client (release)"
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
 $ClientExe = $null
+$AppExe = $null
 try {
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
   # Cargo says where it put the binary (--target and CARGO_TARGET_DIR both
-  # move it): the compiler-artifact message for the freefall-windows binary.
+  # move it): the compiler-artifact messages for the two binaries.
   $Messages = @(cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") `
-      -p freefall-windows --bin freefall-windows --target $T.Rust --message-format=json-render-diagnostics)
+      -p freefall-windows --bin freefall-windows --bin Freefall --target $T.Rust --message-format=json-render-diagnostics)
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
   foreach ($Line in $Messages) {
     if (-not "$Line".TrimStart().StartsWith("{")) { continue }
     $Msg = "$Line" | ConvertFrom-Json
     if ($Msg.reason -eq "compiler-artifact" -and $Msg.target.name -eq "freefall-windows" -and $Msg.executable) {
       $ClientExe = $Msg.executable
+    }
+    if ($Msg.reason -eq "compiler-artifact" -and $Msg.target.name -eq "Freefall" -and $Msg.executable) {
+      $AppExe = $Msg.executable
     }
   }
 } finally {
@@ -111,7 +117,13 @@ try {
 if (-not $ClientExe -or -not (Test-Path -LiteralPath $ClientExe)) {
   throw "cargo did not report the freefall-windows binary (is the target installed? rustup target add $($T.Rust))"
 }
+if (-not $AppExe -or -not (Test-Path -LiteralPath $AppExe)) {
+  throw "cargo did not report the Freefall app binary"
+}
 Copy-Item -LiteralPath $ClientExe -Destination (Join-Path $Stage "bin\freefall-windows.exe")
+# The app sits in the install folder, beside brain\ (it starts
+# brain\python\python.exe from its own folder), not on PATH.
+Copy-Item -LiteralPath $AppExe -Destination (Join-Path $Stage "Freefall.exe")
 
 Write-Host "2/5 python.org embeddable Python $PythonVersion ($($T.PyArch)), checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-$($T.PyArch).zip"
@@ -297,8 +309,8 @@ if ($CanRunTarget) {
   Write-Warning ("cross-build: this $HostArch machine cannot run the bundled $Arch python.exe, so the brain was NOT " +
     "import-checked. Run check-msi.ps1 on an $Arch machine before shipping this MSI.")
 }
-# The launchers: freefall.cmd (the Start menu entry) starts the brain through
-# freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
+# The console launchers, kept beside the app: freefall.cmd starts the brain
+# through freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
 # new program ships. Written with CRLF line ends: cmd can miss a `goto` label
 # in a file with LF only, whatever the checkout's line ends are.
@@ -364,7 +376,7 @@ $CargoNeedles = @($CargoHome) | ForEach-Object { $_; $_.Replace('\', '/') } | Se
 $Own = @(Get-ChildItem -LiteralPath (Join-Path $Stage "bin") -Recurse -File) +
   @(Get-ChildItem -LiteralPath $SitePackages -Directory | Where-Object { $_.Name -eq "freefall" -or $_.Name -like "freefall-*.dist-info" } |
     Get-ChildItem -Recurse -File) +
-  @(Get-Item -LiteralPath (Join-Path $Stage "freefall-brain.cmd"))
+  @(Get-Item -LiteralPath (Join-Path $Stage "freefall-brain.cmd"), (Join-Path $Stage "Freefall.exe"))
 if ($Own.Count -lt 3) { throw "the files to check for the cargo home were not found" }
 $Hits = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Select-String -SimpleMatch -Pattern $Needles -List) +
   @($Own | Select-String -SimpleMatch -Pattern $CargoNeedles -List)

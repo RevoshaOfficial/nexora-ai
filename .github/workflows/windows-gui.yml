@@ -105,3 +105,61 @@ jobs:
           path: shots
           if-no-files-found: ignore
           retention-days: 7
+
+  # The installer: build the MSI and setup .exe with Freefall.exe in them,
+  # install on the runner, open the installed app (offline demo brain), check
+  # it and remove it, on x64 and on Windows 11 on ARM.
+  msi:
+    name: msi-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest }
+          - { arch: arm64, os: windows-11-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: rustup (only if the runner image has none)
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            case "$RUNNER_ARCH" in ARM64) host=aarch64-pc-windows-msvc ;; *) host=x86_64-pc-windows-msvc ;; esac
+            curl --proto '=https' --tlsv1.2 -sSfLo "$RUNNER_TEMP/rustup-init.exe" "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
+            "$RUNNER_TEMP/rustup-init.exe" -y --default-toolchain none --profile minimal --no-modify-path
+            echo "$USERPROFILE/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Rust toolchain (pinned)
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
+      - name: Build the MSI
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: clients/windows/packaging/build-msi.ps1 -HostPython python -Arch $env:ARCH
+      - name: Install, open the installed app, check and remove
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-$env:ARCH.msi")
+          if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
+          $setup = Join-Path $msi[0].DirectoryName ($msi[0].Name -replace '^Freefall-', 'Freefall-Setup-' -replace '\.msi$', '.exe')
+          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName -Setup $setup -Shots shots
+      - name: Screenshot of the installed app
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: installed-app-${{ matrix.arch }}
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 7
