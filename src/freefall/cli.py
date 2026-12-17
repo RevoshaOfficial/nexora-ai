@@ -1341,6 +1341,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    d.add_argument("--stt-url", help="check this speech-to-text server URL")
     d.set_defaults(func=cmd_doctor)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")

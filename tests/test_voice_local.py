@@ -251,9 +251,13 @@ def test_stt_url_is_checked_and_shown(tmp_path, monkeypatch):
         load_config(path)
     line, fix = voice_check(Config(stt="openai-compatible:whisper-1", stt_url="https://speech.example/v1"))
     assert "sent to https://speech.example/v1" in line and fix is None
-    args = build_parser().parse_args(["run", "--text", "x", "--stt-url", "https://speech.example/v1"])
-    assert args.stt_url == "https://speech.example/v1"
-    assert build_parser().parse_args(["serve", "--stt-url", "https://speech.example/v1"]).stt_url
+    for argv in (
+        ["run", "--text", "x"],
+        ["serve"],
+        ["doctor", "--stt", "whisper-local"],
+    ):
+        args = build_parser().parse_args([*argv, "--stt-url", "https://speech.example/v1"])
+        assert args.stt_url == "https://speech.example/v1", argv
 
 
 def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
