@@ -116,14 +116,19 @@ def test_serve_says_to_log_in_without_a_nexus_key(no_env_keys, monkeypatch, star
         monkeypatch.setenv("FREEFALL_APP_KEYS", "")
     else:
         monkeypatch.delenv("FREEFALL_APP_KEYS", raising=False)
-    note = serve_notes(Config(provider="nexus:auto", decider="local"))[0]
+    notes = serve_notes(Config(provider="nexus:auto", decider="local"))
+    note = next(n for n in notes if n.startswith("model nexus:auto"))
     assert "nexus login" in note and "Settings" not in note
+    assert ("NEXUS_API_KEY" in note) is not started_by_app  # the app strips inherited keys
 
 
-def test_missing_key_message_says_to_log_in():
+def test_missing_key_message_says_to_log_in(monkeypatch):
+    monkeypatch.delenv("FREEFALL_APP_KEYS", raising=False)
     assert str(MissingKey("nexus", "NEXUS_API_KEY")) == (
         "No key for Fireworks Nexus. Run nexus login, or set NEXUS_API_KEY."
     )
+    monkeypatch.setenv("FREEFALL_APP_KEYS", "")
+    assert str(MissingKey("nexus", "NEXUS_API_KEY")) == "No key for Fireworks Nexus. Run nexus login."
 
 
 def test_a_task_refreshes_the_stored_key_off_the_event_loop(no_env_keys, monkeypatch):
