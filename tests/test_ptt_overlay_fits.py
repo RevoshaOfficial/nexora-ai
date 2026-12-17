@@ -205,3 +205,27 @@ def test_no_speech_empty_busy_and_too_long_fit(monkeypatch):
     assert messages[2] == "Over 120 s. Say it in parts."
     assert all(0 < len(m) <= LIMIT for m in messages), messages
     assert len("Still transcribing, try again") <= LIMIT  # audio_busy (test_issue264_ptt)
+
+
+@pytest.mark.parametrize("early_result", [False, True], ids=["at-release", "during-pause"])
+def test_incomplete_spoken_open_asks_for_destination_and_accepts_next_request(early_result):
+    from unittest.mock import AsyncMock
+
+    async def run():
+        s = Session(Config(stt="fake:Open the.", provider="fake:scripted", decider="local"))
+        s.start = AsyncMock()
+        s.emit = AsyncMock()
+        try:
+            early = AsyncMock() if early_result else None
+            if early:
+                early.take.return_value = "Open!"
+            await s.listen(VOICED, early)
+            s.start.assert_not_awaited()
+            s.emit.assert_awaited_once_with("error", code="audio", message="What would you like to open?")
+            s.cfg.stt = "fake:Open Calculator"
+            await s.listen(VOICED)
+            s.start.assert_awaited_once_with("Open Calculator", user=True)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
