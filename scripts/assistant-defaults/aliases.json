@@ -60,6 +60,7 @@
     "music": "~/Music"
   },
   "songs": {},
+  "match_music_files": true,
   "websites": {
     "blackboard": "https://blackboard.durham.ac.uk/",
     "gmail": "https://mail.google.com/mail/u/0/"

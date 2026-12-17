@@ -7,6 +7,7 @@ import math
 import os
 import re
 import struct
+import subprocess
 import sys
 import time
 import unicodedata
@@ -32,7 +33,7 @@ from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
-from ..commands import MAX_TYPE_CHARS, quote
+from ..commands import MAX_TYPE_CHARS, Command, parse_line, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
@@ -341,6 +342,8 @@ class Session:
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.music_process = None
+        self.youtube_until = 0.0
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
@@ -1075,6 +1078,53 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
 
+    def stop_music(self):
+        process, self.music_process = self.music_process, None
+        if process and process.poll() is None:
+            with suppress(ProcessLookupError):
+                process.terminate()
+
+    async def parallel_song(self, router, text):
+        # No second desktop task, shared input queue or screen change. Only the
+        # local owner can play a resolved song while their Spark planner runs.
+        brain = self.planning
+        if (not brain or getattr(brain, "assistant_router", None) is not router
+                or self.mode not in ("drive", "background") or self.target_app or self.local
+                or self.guard_tripped() or self.frames_held or self.status == "Waiting for you"
+                or not re.match(r"play\s", text, re.I) or not text.isprintable()):
+            return False
+        action = router.shortcut(text)
+        if not action or action.kind != "song":
+            return False
+        file = Path(action.text)
+        player = Path.home() / ".nix-profile/bin/mpv"
+        if not player.is_file() or not file.is_file() or file.is_symlink():
+            return False
+        command = parse_line("open " + quote(str(file)))
+        if not isinstance(command, Command):
+            return False
+        try:
+            async with asyncio.timeout(0.3):
+                decision = await brain.gate.assess(command)
+        except TimeoutError:
+            return False
+        if (self.planning is not brain or self.stopping or self.guard_tripped() or self.frames_held
+                or self.status == "Waiting for you" or self.mode not in ("drive", "background")
+                or self.target_app or brain.gate.ordered_verdict(command, decision).action != "allow"):
+            return False
+        self.stop_music()
+        try:
+            self.music_process = subprocess.Popen(
+                [str(player), "--no-config", "--no-terminal", "--no-video", "--audio-display=no",
+                 "--load-scripts=no", "--no-ytdl", "--", str(file)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return False
+        router.record("Native", parallel_audio=True)
+        await self.assistant_notice("Started mpv · " + router.target(action)[:40])
+        return True
+
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1086,8 +1136,24 @@ class Session:
                 await self.stop()
                 return
             if self.owner:
+                pending = self.youtube_until > time.monotonic()
+                self.youtube_until = 0.0
+                if re.fullmatch(r"(?:stop|pause) (?:the )?music[.!?]*", text, re.I) and self.music_process:
+                    self.stop_music()
+                    await self.assistant_notice("Stopped mpv")
+                    return
+                if re.fullmatch(r"(?:(?:go (?:on|to)|open) you ?tube,? (?:and )?play|search up (?:this |the )?song|search you ?tube)[.!?]*", text, re.I):
+                    self.youtube_until = time.monotonic() + 15
+                    await self.assistant_notice("Which song on YouTube? Say “play” and the title.")
+                    return
+                if pending and re.fullmatch(r".{1,100}", text) and (
+                    re.match(r"play\s+", text, re.I) or not wake.COMMAND.match(text)
+                ):
+                    text = "search YouTube for " + re.sub(r"^play\s+", "", text, flags=re.I)
                 await self.choices.clear()
                 if self.turn_busy() and self.job and not self.job.done() and not self.stopping:
+                    if (mode is None or mode == self.mode) and await self.parallel_song(router, text):
+                        return
                     if self.choices.queued:
                         await self.assistant_notice("Already queued · Chat, stop cancels both")
                         return
@@ -1156,7 +1222,7 @@ class Session:
                                 await self.assistant_notice("Song unavailable · check your music folder")
                                 return
                     target = router.target(intent)
-                    verb = {"close_claude": "Closing", "song": "Playing"}.get(intent.kind, "Opening")
+                    verb = {"close_claude": "Closing", "song": "Playing", "youtube": "Opening"}.get(intent.kind, "Opening")
                     detail = (
                         f"{verb} {target}…"
                         if target and (mode or self.mode) in ("drive", "background")
@@ -1709,6 +1775,8 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self.youtube_until = 0.0
+        self.stop_music()
         try:
             # Closing a dead socket must never interrupt cancellation.
             with suppress(Exception):

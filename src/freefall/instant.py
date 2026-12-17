@@ -400,7 +400,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return [line for step in intent.steps for line in plan(step, width, height, pointer)]
     if k == "close_claude":
         return ["press cmd+w"]
-    if k in ("open", "song"):
+    if k in ("open", "song", "youtube"):
         if error := link_error(intent.text):
             raise InstantError(error)
         if len(intent.text) > MAX_LINK_CHARS:

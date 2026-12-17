@@ -591,3 +591,77 @@ def test_claude_close_is_confirmed_and_scoped(router, monkeypatch):
             await s.job
 
     asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_title_index_and_youtube(router):
+    from freefall.assistant import music
+
+    root = assistant.ROOT
+    router.folders["music"] = str(root)
+    song = root / "ABBA - SOS (Official Lyric Video) [aKXAN-bcwRo].mp3"
+    song.touch()
+    assert router.shortcut("play SOS").text == str(song)
+    assert router.shortcut("play SOS by ABBA").text == str(song)
+    assert router.shortcut("play ABBA") is None
+    (root / "Example - SOS.mp3").touch()
+    music.index.cache_clear()
+    assert router.shortcut("play SOS") is None
+    assert router.shortcut("play SOS by ABBA").text == str(song)
+    assert router.shortcut("play ../SOS") is None
+    for phrase in ["go on YouTube and play A & B", "search YouTube for A & B", "play A & B on YouTube"]:
+        result, route, _ = asyncio.run(router.route(phrase))
+        assert route == "Native"
+        assert result.text == "https://www.youtube.com/results?search_query=A+%26+B"
+    for phrase in ["pull up GPT", "pop open GPT", "fire up GPT", "take me to ChatGPT"]:
+        assert asyncio.run(router.route(phrase))[0].text == "ChatGPT"
+
+
+def test_youtube_followup(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            await s.start("search up this song", user=True)
+            assert "Which song" in (await until(ws, "live.transcript"))["text"]
+            await s.start("play the cure", user=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "https://www.youtube.com/results?search_query=the+cure"'
+            await ack(ws, c)
+            await s.job
+            assert not s.youtube_until
+
+    asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_parallel_song_never_touches_desktop(router, monkeypatch):
+    from unittest.mock import Mock
+    from freefall.server import session
+
+    song = assistant.ROOT / "Artist - The Cure.mp3"
+    song.touch()
+    router.songs["the cure"] = str(song)
+    player = assistant.ROOT / ".nix-profile/bin/mpv"
+    player.parent.mkdir(parents=True)
+    player.touch()
+    monkeypatch.setattr(session.Path, "home", lambda: assistant.ROOT)
+    popen = Mock()
+    popen.return_value.poll.return_value = None
+    monkeypatch.setattr(session.subprocess, "Popen", popen)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            gate = session.WireGate(s, None)
+            s.planning = SimpleNamespace(assistant_router=router, gate=gate)
+            assert not await s.parallel_song(router, "open Claude")
+            s.mode = "dry-run"
+            assert not await s.parallel_song(router, "play the cure")
+            s.mode = "drive"
+            assert not popen.called
+            assert await s.parallel_song(router, "play the cure")
+            args = popen.call_args.args[0]
+            assert args[0] == str(player) and args[-1] == str(song) and "--no-video" in args
+            s.stop_music()
+            popen.return_value.terminate.assert_called_once()
+            s.planning = None
+
+    asyncio.run(asyncio.wait_for(go(), 4))

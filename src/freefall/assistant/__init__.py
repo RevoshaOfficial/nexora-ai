@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import uuid
+from urllib.parse import quote_plus
+from . import music
 from contextvars import ContextVar
 from collections import OrderedDict
 import json
@@ -57,12 +59,15 @@ class Router:
     folders: dict
     websites: dict
     songs: dict = field(default_factory=dict)
+    match_music_files: bool = False
     # Only successful mappings to registered apps. No audio, raw text, coordinates or planner results.
     cache: OrderedDict = field(default_factory=OrderedDict, repr=False)
 
     def target(self, intent):
         if intent.kind == "song":
-            return next((key.title() for key, path in self.songs.items() if path == intent.text), None)
+            return next((key.title() for key, path in self.songs.items() if path == intent.text), Path(intent.text).stem)
+        if intent.kind == "youtube":
+            return "YouTube search"
         if intent.kind == "sequence":
             return " + ".join(self.target(step) for step in intent.steps)
         if intent.kind == "close_claude":
@@ -90,7 +95,7 @@ class Router:
             return text
         request = self.phrases.get(norm(text), text)
         if m := re.fullmatch(
-            r"(?:(?:can|could|would) you |please )?(?:please )?(?:open(?: up)?|launch|switch to|pull up|bring up|go to) (?:the |my )?([\w '-]+?)(?:,? please)?[.!?]?",
+            r"(?:(?:can|could|would) you |please )?(?:please )?(?:open(?: up)?|launch|switch to|pull up|bring up|go to|go on|take me to|fire up|start up|show me|pop open) (?:the |my )?([\w '-]+?)(?:,? please)?[.!?]?",
             request,
             re.I,
         ):
@@ -192,7 +197,10 @@ class Router:
 
     def shortcut(self, request):
         if m := re.fullmatch(r"play\s+(.+?)[.!?]*", request, re.I):
-            if song := self.songs.get(norm(m[1])):
+            song = self.songs.get(norm(m[1]))
+            if not song and self.match_music_files:
+                song = music.lookup(self.folders["music"], m[1])
+            if song:
                 return instant.Intent("song", text=song)
         if m := re.fullmatch(r"open (.+?)[.!?]*", request, re.I):
             key = norm(m[1])
@@ -202,6 +210,14 @@ class Router:
         return None
 
     def voice_action(self, request):
+        if (m := re.fullmatch(
+            r"(?:please )?(?:(?:go (?:on|to)|open|launch) you ?tube,? (?:and )?(?:play|search(?: for| up)?)"
+            r"|search you ?tube(?: for)?|search up (?:this |the )?song|play on you ?tube)"
+            r"[\s,:-]+(.{1,100}?)\s*[.!?]*", request, re.I
+        )) or (m := re.fullmatch(r"(?:play|search(?: up| for)?) (.{1,100}?) on you ?tube[.!?]*", request, re.I)):
+            url = "https://www.youtube.com/results?search_query=" + quote_plus(m[1].strip())
+            if len(url) <= 200 and m[1].strip():
+                return instant.Intent("youtube", text=url)
         if re.fullmatch(r"(?:please )?close[\s-]+(?:claude|claud|clawed|cord|clude)[.!?]*", request, re.I):
             if self.names.get("claude") == "Claude":
                 return instant.Intent("close_claude")
@@ -345,6 +361,9 @@ def load(root):
         norm(url)
         if not url.startswith("https://") or instant.instant_link(url) != url or len(url) > 200:
             raise ValueError("Expected an HTTPS link")
+    scan = aliases.get("match_music_files", False)
+    if type(scan) is not bool or (scan and "music" not in folders):
+        raise ValueError("match_music_files needs a boolean and a music folder")
     songs = aliases.get("songs", {})
     if not isinstance(songs, dict) or (songs and "music" not in folders):
         raise ValueError("songs needs a music folder and a title-to-filename object")
@@ -353,7 +372,7 @@ def load(root):
         key = norm(title)
         norm(filename)
         if (not key or key in tracks or Path(filename).name != filename
-                or Path(filename).suffix.lower() not in {".mp3", ".m4a", ".wav", ".flac", ".aac", ".aiff", ".ogg"}):
+                or Path(filename).suffix.lower() not in music.AUDIO):
             raise ValueError("Use a unique song title and a plain audio filename")
         tracks[key] = str(Path(folders["music"]).expanduser() / filename)
     return Router(
@@ -364,6 +383,7 @@ def load(root):
         {norm(k): v for k, v in folders.items()},
         {norm(k): v for k, v in sites.items()},
         tracks,
+        scan,
     )
 
 
@@ -430,6 +450,8 @@ async def cli_route(router, text, brain, executor):
     intent, route, text = await router.route(text, app=app, platform="macos")
     if intent and intent.kind in ("sequence", "close_claude"):
         raise instant.InstantError("Use the Mac app for paired commands or closing Claude.")
+    if intent and intent.kind == "youtube":
+        executor.direct_open = (intent.text, intent.text)
     if intent and intent.kind == "song":
         song = Path(intent.text)
         if song.is_symlink() or not song.is_file():

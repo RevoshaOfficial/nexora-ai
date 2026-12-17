@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/SnakeCherry/Yo-Chat/tree/feature/local-voice-assistant">Assistant source</a> &nbsp; · &nbsp;
-  <a href="https://github.com/SnakeCherry/Yo-Chat/blob/feature/local-voice-assistant/ASSISTANT.md">User guide</a> &nbsp; · &nbsp;
+  <a href="https://github.com/SnakeCherry/Yo-Chat/tree/main">Assistant source</a> &nbsp; · &nbsp;
+  <a href="https://github.com/SnakeCherry/Yo-Chat/blob/main/ASSISTANT.md">User guide</a> &nbsp; · &nbsp;
   <a href="LICENSE">MIT license</a>
 </p>
 
@@ -33,12 +33,12 @@ Whisper transcribes speech on the Mac. The wake detector keeps a short rolling b
 
 ## Quick start
 
-The assistant is a **source preview** on [`feature/local-voice-assistant`](https://github.com/SnakeCherry/Yo-Chat/tree/feature/local-voice-assistant). The upstream Freefall release has a different feature set.
+The assistant is a **source preview** on `main`. The upstream Freefall release has a different feature set.
 
-You’ll need macOS 14 or later on Apple silicon, Swift 6 command-line tools, Python 3.12 or 3.13 and `uv`. Setup currently expects a compatible OpenWhispr installation with the Whisper base model downloaded. It checks both files against [pinned checksums](https://github.com/SnakeCherry/Yo-Chat/blob/feature/local-voice-assistant/src/freefall/assistant/services.py).
+You’ll need macOS 14 or later on Apple silicon, Swift 6 command-line tools, Python 3.12 or 3.13 and `uv`. Setup currently expects a compatible OpenWhispr installation with the Whisper base model downloaded. It checks both files against [pinned checksums](https://github.com/SnakeCherry/Yo-Chat/blob/main/src/freefall/assistant/services.py).
 
 ```sh
-git clone --branch feature/local-voice-assistant https://github.com/SnakeCherry/Yo-Chat.git
+git clone --branch main https://github.com/SnakeCherry/Yo-Chat.git
 cd Yo-Chat
 ./scripts/install.sh --brain
 ./scripts/assistant setup
@@ -46,13 +46,13 @@ cd Yo-Chat
 open local/Freefall.app
 ```
 
-The app still appears as **Freefall** in Finder and macOS permissions. After setup, open it directly. It starts Whisper and the local classifier and tries to connect to the SSH host `spark`. For visual tasks, follow the [Spark setup notes](https://github.com/SnakeCherry/Yo-Chat/blob/feature/local-voice-assistant/ASSISTANT.md#manage-from-the-freefall-folder).
+The app still appears as **Freefall** in Finder and macOS permissions. After setup, open it directly. It starts Whisper and the local classifier and tries to connect to the SSH host `spark`. For visual tasks, follow the [Spark setup notes](https://github.com/SnakeCherry/Yo-Chat/blob/main/ASSISTANT.md#manage-from-the-freefall-folder).
 
 Start in **Dry Run** to see what the assistant would do. Choose **Drive** when you want it to control the foreground app.
 
 ## Teach it your vocabulary
 
-Say **“Chat, when I say uni, I mean Blackboard”** and choose **Save** in the menu. Next time, say **“open uni.”** You can also edit `local/config/aliases.json` directly. The [example configuration](https://github.com/SnakeCherry/Yo-Chat/blob/feature/local-voice-assistant/scripts/assistant-defaults/aliases.json) includes app nicknames, folders and websites.
+Say **“Chat, when I say uni, I mean Blackboard”** and choose **Save** in the menu. Next time, say **“open uni.”** You can also edit `local/config/aliases.json` directly. The [example configuration](https://github.com/SnakeCherry/Yo-Chat/blob/main/scripts/assistant-defaults/aliases.json) includes app nicknames, folders and websites.
 
 In **Settings → Voice**, choose “Yo Chat” or “Hey Chat”, change the follow-up window or select apps that turn off hands-free listening. Anyone within earshot can trigger a voice command. Use push-to-talk for sensitive work.
 
@@ -60,4 +60,4 @@ In **Settings → Voice**, choose “Yo Chat” or “Hey Chat”, change the fo
 
 Yo Chat is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and the Freefall contributors. The original [Freefall guide](https://github.com/walidboulanouar/freefall/blob/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee/README.md) covers the upstream app, command grammar and safety controls.
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[Security](SECURITY.md) · [MIT license](LICENSE)

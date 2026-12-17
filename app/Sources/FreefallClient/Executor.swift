@@ -693,11 +693,12 @@ public final class Executor {
         return ExecOutcome(ok: true, via: "ax-close", postedAt: clock.now())
     }
 
-    // Only explicitly named audio files in the configured music directory can use Launch Services.
+    // Only regular, directly contained audio files can use the configured music shortcut.
     static func songURL(_ name: String, config: URL) -> URL? {
         struct Aliases: Decodable {
             let folders: [String: String]
-            let songs: [String: String]
+            let songs: [String: String]?
+            let match_music_files: Bool?
         }
         guard ["mp3", "m4a", "wav", "flac", "aac", "aiff", "ogg"].contains((name as NSString).pathExtension.lowercased()),
               let data = try? Data(contentsOf: config),
@@ -705,7 +706,8 @@ public final class Executor {
               let music = aliases.folders["music"], music.hasPrefix("/") || music.hasPrefix("~/") else { return nil }
         let root = URL(fileURLWithPath: (music as NSString).expandingTildeInPath, isDirectory: true)
         let file = URL(fileURLWithPath: name)
-        guard aliases.songs.values.contains(file.lastPathComponent),
+        guard aliases.match_music_files == true || aliases.songs?.values.contains(file.lastPathComponent) == true,
+              !file.lastPathComponent.hasPrefix("."),
               root.appendingPathComponent(file.lastPathComponent).path == name,
               let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               info.isRegularFile == true, info.isSymbolicLink == false else { return nil }
