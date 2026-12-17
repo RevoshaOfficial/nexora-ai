@@ -28,7 +28,18 @@ def caption_text(text):
     return text[:100]
 
 
-def interpret(router, text, first):
+REPLIES = {
+    **dict.fromkeys(("yes", "yeah", "yep", "sure", "go ahead"), "yes"),
+    **dict.fromkeys(("no", "nah", "nope", "cancel"), "no"),
+}
+REPLY_START = re.compile(r"^(?:" + "|".join(map(re.escape, REPLIES)) + r")\b")
+
+
+def reply_words(text):
+    return " ".join((text or "").casefold().split()).strip(" .!?,")
+
+
+def interpret(router, text, first, *, replying=False):
     """A wake hit alone never authorizes a planner task."""
     clean = router.strip(text)
     key = clean.casefold().strip(" .!?,")
@@ -36,6 +47,8 @@ def interpret(router, text, first):
         return "disable"
     if key in ("that's enough", "that’s enough", "that is enough", "go to sleep", "stop listening"):
         return "sleep"
+    if replying and reply_words(clean) in REPLIES:
+        return "ignore" if first and clean == text else "command"
     if is_stop(clean):
         return "stop"
     if not key and clean != text:
@@ -141,12 +154,12 @@ class ReplyListener:
                 text = await make_stt(self.s.cfg.stt, self.s.cfg).transcribe(pcm, 24000)
             if not self.active(key) or self.s.voice_prompt() != key:
                 return
-            answer = (text or "").strip().casefold().rstrip(".!?,")
-            if is_stop(answer):
-                await self.s.stop()
-            elif answer in ("yes", "no"):
+            words = reply_words(text)
+            if answer := REPLIES.get(words):
                 await self.s.answer_prompt(key, answer, automatic=True)
-            elif answer:
+            elif is_stop(words):
+                await self.s.stop()
+            elif words:
                 await self.s.assistant_notice("Please say just yes or no")
         except TimeoutError:
             return
@@ -411,10 +424,10 @@ class HandsFree:
                 self.s.listen(data, early, handsfree=first, prompt=prompt)
             )
 
-    async def accept(self, router, text, first):
+    async def accept(self, router, text, first, *, replying=False):
         if not self.window or not self.allowed() or not router:
             return False
-        action = interpret(router, text, first)
+        action = interpret(router, text, first, replying=replying)
         if action == "stop":
             await self.s.stop()
             return False

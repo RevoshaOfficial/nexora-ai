@@ -712,10 +712,12 @@ class Session:
                 router.record("Voice", clip_ms=len(pcm) // 48, retry=retried,
                               reason="recovered" if text else "no_words" if audible else "quiet_input",
                               handsfree=handsfree is not None)
-            answer = router.strip(text).casefold().strip(" .!?,") if router and text else ""
-            if handsfree is not None and answer in ("yes", "no") and not prompt:
+            words = wake.reply_words(router.strip(text)) if router and text else ""
+            # A bare cancel remains an emergency stop outside a recorded prompt.
+            answer = wake.REPLIES.get(words) if prompt or words != "cancel" else None
+            if handsfree is not None and answer and not prompt:
                 return  # unrelated conversation must not extend the wake window
-            if handsfree is not None and not await self.handsfree.accept(router, text, handsfree):
+            if handsfree is not None and not await self.handsfree.accept(router, text, handsfree, replying=bool(prompt)):
                 return
             if not text and self.confirm_key:
                 await self.assistant_notice("Missed that · answer the prompt again")
@@ -735,6 +737,9 @@ class Session:
             if router:
                 voice_status = "handled"
                 router.record("Voice", transcription_ms=round((time.monotonic() - started) * 1000, 2))
+            if answer:
+                await self.answer_prompt(prompt, answer)
+                return
             if is_stop(text) or (router and is_stop(router.strip(text))):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
@@ -742,10 +747,7 @@ class Session:
                 voice_status = "stopped"
                 await self.stop()
                 return
-            if answer in ("yes", "no"):
-                await self.answer_prompt(prompt, answer)
-                return
-            if self.confirm_key or (prompt and re.match(r"^(?:yes|no)\b", answer)):
+            if self.confirm_key or (prompt and wake.REPLY_START.match(words)):
                 await self.assistant_notice("Please say just yes or no" if self.voice_prompt() else "Check the app")
                 return
             if router and self.turn_busy() and not (self.owner and self.job and not self.job.done()):
