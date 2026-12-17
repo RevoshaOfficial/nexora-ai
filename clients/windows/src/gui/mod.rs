@@ -47,7 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
     WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_HOTKEY, WM_LBUTTONUP, WM_MOVE, WM_RBUTTONUP, WM_SETICON, WM_SIZE,
-    WM_TIMER, WNDCLASSEXW, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW,
+    WNDCLASSEXW, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -410,7 +410,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             return LRESULT(0);
         }
         #[cfg(debug_assertions)]
-        WM_TIMER if wparam.0 == test_hook::TIMER => {
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == test_hook::TIMER => {
             test_hook::poll();
             return LRESULT(0);
         }
