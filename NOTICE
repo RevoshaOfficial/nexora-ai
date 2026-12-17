@@ -31,5 +31,22 @@ The adapted parts, and what they were taken from:
       Matching the option a model names against the choices a pop-up button,
       menu button or combo box lists, including Chinese numerals and durations.
 
-The adapted files say so in their headers. Everything else in this repository
-is under the MIT license in LICENSE.
+  app/Sources/FreefallClient/VoiceActivity.swift
+      The majority-of-ten-frames speech confirmation guard, adapted from
+      PauliBot's VoiceAudio.swift (NoSpeechGuard).
+
+The adapted files say so in their headers.
+
+--------------------------------------------------------------------------------
+WebRTC Voice Activity Detection (libfvad)
+--------------------------------------------------------------------------------
+
+app/Sources/CFVAD/ vendors the WebRTC Voice Activity Detection core from
+libfvad (https://github.com/dpirch/libfvad), the WebRTC VAD standalone port by
+Daniel Pirch. Copyright (c) the WebRTC project authors and Daniel Pirch.
+Licensed under the BSD 3-Clause license; see app/Sources/CFVAD/LICENSE,
+app/Sources/CFVAD/AUTHORS and app/Sources/CFVAD/PATENTS. The C sources are
+unmodified; app/Sources/FreefallClient/VoiceActivity.swift is Freefall's
+Swift wrapper.
+
+Everything else in this repository is under the MIT license in LICENSE.

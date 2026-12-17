@@ -20,6 +20,7 @@ pub mod ev {
     pub const SESSION_CREATE: &str = "session.create";
     pub const INPUT_TEXT_APPEND: &str = "input.text.append";
     pub const INPUT_AUDIO_END: &str = "input.audio.end";
+    pub const INPUT_AUDIO_VOICED: &str = "input.audio.voiced";
     pub const COMMAND_RESULTS: &str = "computer.command.results";
     pub const INPUT_NACK: &str = "computer.input.nack";
     pub const TASK_ACTIVATE: &str = "task.activate";

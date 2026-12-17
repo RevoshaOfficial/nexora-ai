@@ -497,6 +497,13 @@ public final class ClientSession {
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
+    /// WebRTC VAD confirmed speech in the push-to-talk recording now arriving.
+    /// Sent once per recording; lets the brain transcribe quiet speech its
+    /// own energy gate missed.
+    public func sendAudioVoiced() {
+        send(EventType.inputAudioVoiced, InputAudioVoiced(voiced: true))
+    }
+
     /// Push to talk released. Carries the pointer at that moment, so a spoken
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.

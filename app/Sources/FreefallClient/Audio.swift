@@ -150,6 +150,17 @@ public final class MicStreamer {
     /// samples untouched.
     public var enhancement: VoiceEnhancement = .standard
     private var agc = AgcLimiter()
+    /// Run the WebRTC VAD speech confirmation on every recording. Off by
+    /// default: it only publishes `speechConfirmed`/`onSpeech` (it never
+    /// drops audio), so turning it on costs a little CPU for a signal the
+    /// app can use.
+    public var voiceActivityEnabled = false
+    /// True once the VAD confirmed speech in this recording; latched until
+    /// the next `start()`.
+    public private(set) var speechConfirmed = false
+    /// Called once per recording when WebRTC VAD confirms speech.
+    public var onSpeech: (() -> Void)?
+    private var voiceMonitor: VoiceActivityMonitor?
 
     public init() {}
 
@@ -166,6 +177,8 @@ public final class MicStreamer {
         let fmt = input.outputFormat(forBus: 0)
         converter = PCMConverter(from: fmt)
         agc.reset()
+        speechConfirmed = false
+        voiceMonitor = voiceActivityEnabled ? VoiceActivityMonitor() : nil
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
         do {
             try engine.start()
@@ -190,6 +203,12 @@ public final class MicStreamer {
     public func handle(_ buf: AVAudioPCMBuffer) {
         if converter == nil { converter = PCMConverter(from: buf.format) }
         guard var samples = converter?.convert(buf), !samples.isEmpty else { return }
+        // The voice decision runs on the pre-gain samples (PauliBot's order):
+        // the gain only makes a voice louder, it does not make one.
+        if !speechConfirmed, let monitor = voiceMonitor, monitor.observe(samples) {
+            speechConfirmed = true
+            onSpeech?()
+        }
         // Quiet speech is lifted before it is chunked: the recognizer hears a
         // comfortable level, and a noisy room is not boosted when no one is
         // speaking (the noise floor in AgcLimiter keeps the gain at 1 there).

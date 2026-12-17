@@ -69,6 +69,10 @@ and close code 4005 before a session exists.
   substring; an ambiguous or missing match selects nothing and names the
   choices. Panels without the capability are never sent the line and are not
   told about it in the prompt.
+- For push to talk, a client with a WebRTC VAD sends `input.audio.voiced`
+  once it has confirmed speech in the recording arriving. The brain then
+  transcribes it even when its own energy gate found it too quiet; without
+  the event the energy gate still drops silence before any recognizer sees it.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
 ## Saved routines

@@ -924,6 +924,8 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
+        mic.voiceActivityEnabled = false  // Live streams continuously: no push-to-talk gate
+        mic.onSpeech = nil
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self, self.live else { return }
@@ -958,6 +960,10 @@ final class AppState: ObservableObject {
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
+        // WebRTC VAD confirmation rides with push to talk only: the brain
+        // uses it to transcribe quiet speech its own energy gate misses.
+        mic.voiceActivityEnabled = true
+        mic.onSpeech = { [weak self] in self?.session?.sendAudioVoiced() }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self else { return }

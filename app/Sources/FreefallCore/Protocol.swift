@@ -6,6 +6,7 @@ public enum EventType {
     public static let sessionCreate = "session.create"
     public static let inputTextAppend = "input.text.append"
     public static let inputAudioEnd = "input.audio.end"
+    public static let inputAudioVoiced = "input.audio.voiced"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"
     public static let taskActivate = "task.activate"
@@ -374,6 +375,13 @@ public struct InputNack: Codable, Equatable, Sendable {
 /// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
 /// as a model task (origin "model"): a replayed title may be model text, so
 /// it never becomes a remembered task or preference. Absent = typed by the user.
+/// WebRTC VAD speech confirmation for the push-to-talk recording now
+/// arriving. Sent once when the client confirmed speech.
+public struct InputAudioVoiced: Codable, Equatable, Sendable {
+    public var voiced: Bool
+    public init(voiced: Bool = true) { self.voiced = voiced }
+}
+
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var replay: Bool?

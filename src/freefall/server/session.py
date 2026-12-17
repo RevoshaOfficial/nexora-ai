@@ -234,6 +234,10 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
+        # The client's WebRTC VAD confirmed speech in the push-to-talk
+        # recording now arriving (input.audio.voiced). Reset when a new
+        # recording starts and read at input.audio.end.
+        self.client_voiced = False
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -477,6 +481,8 @@ class Session:
             if len(payload) % 2:
                 self.drop_audio()
                 raise ValueError("invalid PCM16")
+            if not self.audio:
+                self.client_voiced = False  # a new push-to-talk recording
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
@@ -544,6 +550,7 @@ class Session:
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
+        self.client_voiced = False
         if self.early is not None:
             self.early.cancel()
             self.early = None
@@ -558,7 +565,7 @@ class Session:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
-    async def listen(self, pcm, early=None):
+    async def listen(self, pcm, early=None, client_voiced=False):
         try:
             failure = None
             text = None
@@ -570,7 +577,12 @@ class Session:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+                # The client's WebRTC VAD may confirm quiet speech this energy
+                # gate missed; otherwise the energy gate decides.
+                if client_voiced or heard_speech(pcm, 24000):
+                    text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
+                else:
+                    text = ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
@@ -651,6 +663,7 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                voiced = self.client_voiced
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
@@ -675,7 +688,7 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, voiced))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -707,6 +720,11 @@ class Session:
                     if not self.consent and self.mode == "drive":
                         await self.stop()
                         self.mode = "dry-run"
+            case "input.audio.voiced":
+                voiced = d.get("voiced")
+                if not isinstance(voiced, bool):
+                    raise ValueError("invalid voiced flag")
+                self.client_voiced = voiced
             case "computer.command.results":
                 for r in d["results"]:
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
