@@ -39,7 +39,11 @@ def interpret(router, text, first):
     if not key and clean != text:
         return "awake"
     if first and clean == text:
-        return "ignore"
+        # The keyword detector already heard the wake phrase. If Whisper dropped or garbled
+        # it and left only a short non-command, listen for the real command instead of
+        # reporting a miss. Commands and longer speech without the prefix are still ignored.
+        command = key in ("yes", "no") or key in router.phrases or COMMAND.match(clean) or router.bare_song(clean)
+        return "ignore" if command or len(key.split()) > 3 else "awake"
     if key in ("yes", "no") or key in router.phrases or COMMAND.match(clean) or (clean != text and key) or router.bare_song(clean):
         return "command"
     return "ignore"
