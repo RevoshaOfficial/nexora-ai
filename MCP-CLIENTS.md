@@ -21,6 +21,8 @@ If authentication fails, check that the client and server have the same token. A
 
 The bundled CLI 0.18.4 reads `~/.zcode/cli/config.json`. Check [Settings → MCP Servers](https://zcode.z.ai/en/docs/mcp-services). The CLI's `app-server` reported nine tools via `mcp/list` on both transports.
 
+In Plan mode, even `freefall_tasks` can require [approval](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/docs/usage/05-permissions.md). In our noninteractive stdio check, the CLI exited with code 0 after a permission error and Freefall received no call. Check the tool result. In an interactive session, choose **Allow once** only if you intend to share the task list.
+
 ```json
 {
   "features": { "mcp": true },
