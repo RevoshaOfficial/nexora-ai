@@ -62,6 +62,22 @@ def _valid_nonce(nonce) -> bool:
     return isinstance(nonce, str) and 32 <= len(nonce) <= 128 and nonce.isascii() and nonce.isalnum()
 
 
+# Task ids stay numeric and fit a JSON safe integer, but each brain process
+# starts in its own block: a random 35-bit prefix times the block size. A
+# reconnect keeps counting from the same Hub, while an id from before a brain
+# restart never names a newer task (public #1159). Hubs in one process get
+# successive blocks so their ids cannot collide either.
+_TASK_ID_BLOCK = 100_000
+_TASK_ID_PREFIX_BITS = 35  # max id ~3.4e15, below 2**53
+_PROCESS_TASK_BASE = secrets.randbelow(1 << _TASK_ID_PREFIX_BITS) * _TASK_ID_BLOCK
+_HUB_TASK_BLOCKS = itertools.count()
+
+
+def _task_id_start() -> int:
+    # +1: never 0, even when the random prefix is 0 (code reads a task id 0 as no task).
+    return _PROCESS_TASK_BASE + next(_HUB_TASK_BLOCKS) * _TASK_ID_BLOCK + 1
+
+
 class Hub:
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
@@ -85,9 +101,12 @@ class Hub:
         self._owner_token = owner_token
         # Task ids for every session of this brain: a reconnect starts a new
         # session but never reuses an id, so an MCP client polling an id from
-        # before it gets "unknown task", not a newer task (public #1039).
-        self.task_ids = functools.partial(next, itertools.count(1))
+        # before it gets "unknown task", not a newer task (public #1039). The
+        # starting block is per process, so a task id from before a brain
+        # restart cannot name a task of the new process either (public #1159).
+        self.task_ids = functools.partial(next, itertools.count(_task_id_start()))
         self._nonces = set()  # owner nonces already used: a proof is good once
+        self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
 
     @property
     def owner_only(self) -> bool:
@@ -174,17 +193,28 @@ class Hub:
             await s.close()
 
     async def control(self, reader, writer, *, token=None):
+ fix-issue-974-shutdown-delay
         task = asyncio.current_task()
         self._active_control_handlers.add(task)
         try:
             if self._is_shutting_down:
                 return
 
+
+        # Tracked so a brain shutdown can cancel it (cancel_control).
+        task = asyncio.current_task()
+        self._control_tasks.add(task)
+        try:
+main
             try:
                 async with asyncio.timeout(5):
                     line = await reader.readline()
                 req = json.loads(line)
+ fix-issue-974-shutdown-delay
                 if token is not None:
+
+                if token is not None:  # Windows loopback port: anyone local can connect
+ main
                     presented = req.pop("token", None) if isinstance(req, dict) else None
                     if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                         raise ValueError("unauthorized")
@@ -194,12 +224,16 @@ class Hub:
                     raise ValueError("connect only one app for MCP control")
                 else:
                     result = {"value": await next(iter(self.sessions)).call(**req)}
+ fix-issue-974-shutdown-delay
             except asyncio.CancelledError:
                 return
+
+ main
             except ValueError as exc:
                 result = {"error": str(exc)}
             except Exception:
                 result = {"error": "control request failed"}
+fix-issue-974-shutdown-delay
 
             try:
                 writer.write(json.dumps(result).encode() + b"\n")
@@ -208,11 +242,30 @@ class Hub:
                 pass
         finally:
             self._active_control_handlers.discard(task)
+
+            writer.write(json.dumps(result).encode() + b"\n")
+            await writer.drain()
+        finally:
+            # Also on cancellation, which propagates: nothing is answered then.
+            self._control_tasks.discard(task)
+ main
             writer.close()
             try:
                 await writer.wait_closed()
             except Exception:
                 pass
+
+    async def cancel_control(self) -> None:
+        """Brain shutdown: cancel the control requests still running and wait
+        for them to end. Without this, closing the control server waits for
+        each one (Python 3.12 waits for open connections), so a request that
+        waits on the app (observe before the first frame) held the shutdown
+        for seconds before the app sessions closed (public #974)."""
+        tasks = [t for t in self._control_tasks if t is not asyncio.current_task() and not t.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class _WindowsControl:
@@ -283,6 +336,7 @@ async def serve(host, port, cfg):
             control = await _start_windows_control(hub, path)
         else:
             control = await asyncio.start_unix_server(hub.control, path)
+ fix-issue-974-shutdown-delay
 
         try:
             await asyncio.Future()
@@ -306,3 +360,11 @@ async def serve(host, port, cfg):
             else:
                 control.close()
                 await control.wait_closed()
+
+        async with control:
+            try:
+                await asyncio.Future()
+            finally:
+                # Before the control server closes: it would wait for them.
+                await hub.cancel_control()
+ main
