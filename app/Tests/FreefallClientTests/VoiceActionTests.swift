@@ -4,6 +4,13 @@ import Testing
 @testable import FreefallCore
 
 struct VoiceActionTests {
+    @Test func currentVideoIgnoresRadioAndRejectsAmbiguity() {
+        let base = "https://www.youtube.com/watch?v=B402rKl4bUg"
+        #expect(ClientSession.youtubeID(base + "&list=RDB402rKl4bUg&start_radio=1") == "B402rKl4bUg")
+        #expect(ClientSession.youtubeID(base + "&v=aaaaaaaaaaa") == nil)
+        #expect(ClientSession.youtubeID("https://youtube.com.evil.test/watch?v=B402rKl4bUg") == nil)
+    }
+
     @Test func audioNeedsAnExplicitRegularFile() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

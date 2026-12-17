@@ -601,6 +601,7 @@ def test_title_index_and_youtube(router):
     song = root / "ABBA - SOS (Official Lyric Video) [aKXAN-bcwRo].mp3"
     song.touch()
     assert router.shortcut("play SOS").text == str(song)
+    assert router.voice_action("play SOS on YouTube").text == "https://www.youtube.com/watch?v=aKXAN-bcwRo"
     assert router.shortcut("play SOS by ABBA").text == str(song)
     assert router.shortcut("play ABBA") is None
     (root / "Example - SOS.mp3").touch()
@@ -665,3 +666,65 @@ def test_parallel_song_never_touches_desktop(router, monkeypatch):
             s.planning = None
 
     asyncio.run(asyncio.wait_for(go(), 4))
+
+
+@pytest.mark.parametrize("address", [
+    "https://www.youtube.com/watch?v=B402rKl4bUg&list=RDB402rKl4bUg&start_radio=1",
+    "https://youtube.com/watch?list=abc&v=B402rKl4bUg&t=30",
+    "https://youtu.be/B402rKl4bUg?si=xx",
+])
+def test_download_single_video(address):
+    from freefall.assistant import download
+    args = download.arguments("yt-dlp", download.video_id(address))
+    assert args[-1] == "https://www.youtube.com/watch?v=B402rKl4bUg"
+    assert "--no-playlist" in args and args[args.index("-t") + 1] == "mp3"
+
+
+@pytest.mark.parametrize("address", [
+    "https://www.youtube.com/playlist?list=123",
+    "https://youtube.com/watch?v=B402rKl4bUg&v=aaaaaaaaaaa",
+    "https://youtube.com.evil.test/watch?v=B402rKl4bUg",
+    "https://youtube.com/watch?v=bad;id",
+    "https://youtu.be/../../etc/passwd",
+])
+def test_invalid_video(address):
+    from freefall.assistant import download
+    assert download.video_id(address) is None
+
+
+def test_download_from_firefox(router, monkeypatch):
+    from freefall.assistant import download
+    from pathlib import Path
+
+    root = assistant.ROOT
+    monkeypatch.setattr(download, "ROOT", root)
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    router.folders["music"] = str(root)
+    binary = root / ".local/bin/yt-dlp"
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o700)
+    monkeypatch.setattr(Path, "home", lambda: root)
+    filename = "Track [B402rKl4bUg].mp3"
+
+    async def launch(*args, **opts):
+        assert args[0] == str(binary)
+        assert args[-1] == "https://www.youtube.com/watch?v=B402rKl4bUg"
+        (Path(opts["cwd"]) / filename).write_bytes(b"music")
+        return SimpleNamespace(returncode=0, wait=AsyncMock(return_value=0))
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.capabilities.add("assistant.youtube")
+            monkeypatch.setattr(download.asyncio, "create_subprocess_exec", AsyncMock(side_effect=launch))
+            await s.start("Yo Chat, download this song.", user=True)
+            event = await until(ws, "assistant.video.request")
+            await send(ws, "assistant.video.reply", id=event["id"], video="B402rKl4bUg")
+            await s.download_job
+            assert (root / filename).read_bytes() == b"music"
+            await s.start("download https://youtu.be/B402rKl4bUg", user=True)
+            await s.download_job
+            assert download.asyncio.create_subprocess_exec.await_count == 1
+            s.mode = "dry-run"
+            assert not download.allowed(s)
+
+    asyncio.run(asyncio.wait_for(go(), 5))

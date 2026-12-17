@@ -20,7 +20,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import control, shadow100, wake
+from ..assistant import control, download, shadow100, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -342,6 +342,7 @@ class Session:
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.download_job = None
         self.music_process = None
         self.youtube_until = 0.0
         self.planning = None  # the Brain of the running task, for draw.event feedback
@@ -743,6 +744,10 @@ class Session:
                 elif self.handsfree.token == d.get("token"):
                     await self.handsfree.disable()
                     await self.choices.stop()
+            case "assistant.video.reply":
+                token = d.get("id")
+                if self.owner and isinstance(token, str) and token.startswith("video-"):
+                    self.resolve(token, d.get("video"))
             case "assistant.choice":
                 await self.choices.choose(d)
             case "media.frame.meta":
@@ -1138,7 +1143,15 @@ class Session:
             if self.owner:
                 pending = self.youtube_until > time.monotonic()
                 self.youtube_until = 0.0
-                if re.fullmatch(r"(?:stop|pause) (?:the )?music[.!?]*", text, re.I) and self.music_process:
+                if match := download.REQUEST.fullmatch(text):
+                    if self.download_job and not self.download_job.done():
+                        await self.assistant_notice("A download is already running")
+                    elif (mode and mode != self.mode) or not download.allowed(self):
+                        await self.assistant_notice("Download needs Drive or Background with screen sharing")
+                    else:
+                        self.download_job = asyncio.create_task(download.run(self, router, match["url"]))
+                    return
+                if re.fullmatch(r"stop (?:the )?music[.!?]*", text, re.I) and self.music_process:
                     self.stop_music()
                     await self.assistant_notice("Stopped mpv")
                     return
@@ -1149,7 +1162,7 @@ class Session:
                 if pending and re.fullmatch(r".{1,100}", text) and (
                     re.match(r"play\s+", text, re.I) or not wake.COMMAND.match(text)
                 ):
-                    text = "search YouTube for " + re.sub(r"^play\s+", "", text, flags=re.I)
+                    text = "play on YouTube " + re.sub(r"^play\s+", "", text, flags=re.I)
                 await self.choices.clear()
                 if self.turn_busy() and self.job and not self.job.done() and not self.stopping:
                     if (mode is None or mode == self.mode) and await self.parallel_song(router, text):
@@ -1778,6 +1791,8 @@ class Session:
         self.youtube_until = 0.0
         self.stop_music()
         try:
+            if self.download_job and not self.download_job.done():
+                self.download_job.cancel()
             # Closing a dead socket must never interrupt cancellation.
             with suppress(Exception):
                 await self.handsfree.disable()
@@ -1799,6 +1814,8 @@ class Session:
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
+            if self.download_job:
+                cancelled.append(self.download_job)
             waits = [asyncio.gather(*cancelled, return_exceptions=True)]
             if tools:
                 # A cancelled Live tool lets go of the turn first, then sends

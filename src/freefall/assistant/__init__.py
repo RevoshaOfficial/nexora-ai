@@ -67,7 +67,7 @@ class Router:
         if intent.kind == "song":
             return next((key.title() for key, path in self.songs.items() if path == intent.text), Path(intent.text).stem)
         if intent.kind == "youtube":
-            return "YouTube search"
+            return "YouTube video" if "/watch?" in intent.text else "YouTube search"
         if intent.kind == "sequence":
             return " + ".join(self.target(step) for step in intent.steps)
         if intent.kind == "close_claude":
@@ -197,12 +197,16 @@ class Router:
 
     def shortcut(self, request):
         if m := re.fullmatch(r"play\s+(.+?)[.!?]*", request, re.I):
+            if not m[1].strip() or "/" in m[1]:
+                return None
             song = self.songs.get(norm(m[1]))
             if not song and self.match_music_files:
                 song = music.lookup(self.folders["music"], m[1])
             if song:
                 return instant.Intent("song", text=song)
         if m := re.fullmatch(r"open (.+?)[.!?]*", request, re.I):
+            if not m[1].strip():
+                return None
             key = norm(m[1])
             dest = self.names.get(key) or self.websites.get(key) or self.folders.get(key)
             if dest:
@@ -215,6 +219,10 @@ class Router:
             r"|search you ?tube(?: for)?|search up (?:this |the )?song|play on you ?tube)"
             r"[\s,:-]+(.{1,100}?)\s*[.!?]*", request, re.I
         )) or (m := re.fullmatch(r"(?:play|search(?: up| for)?) (.{1,100}?) on you ?tube[.!?]*", request, re.I)):
+            if re.search(r"\bplay\b", request[:m.start(1)], re.I):
+                track = self.shortcut("play " + m[1].strip())
+                if track and (video := re.search(r"\[([A-Za-z0-9_-]{11})\]$", Path(track.text).stem)):
+                    return instant.Intent("youtube", text="https://www.youtube.com/watch?v=" + video[1])
             url = "https://www.youtube.com/results?search_query=" + quote_plus(m[1].strip())
             if len(url) <= 200 and m[1].strip():
                 return instant.Intent("youtube", text=url)

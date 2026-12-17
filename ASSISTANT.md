@@ -83,3 +83,14 @@ At startup Freefall warms its own Whisper server once with one second of generat
 The companion shows recognition, launch or Spark planning progress. When busy, the app offers **Switch task**, **Do next** or **Cancel** for the new request. One explicitly queued request runs only after successful completion. Stop cancels both. Known mishearings can be added as exact prefixes or phrases. For example, “Your chair, open Blackboard” maps to the same Firefox shortcut as “Yo Chat, open Blackboard”.
 
 The optional local classifier remembers up to 128 acknowledged app-opening interpretations in memory, keyed by a hash of the request. Configuration reload or restart clears them. Every action still passes through the safety gate. Screenshots, click positions and previous action results are never reused by this cache.
+
+## Everyday voice shortcuts
+
+Progress, captions and confirmation controls stay visible when **Show pixel cursor** is off.
+
+- “Pull up GPT” opens ChatGPT. “Close Claude” asks before closing a Claude window. “Close-cord” and “close-clude” have the same meaning. This requires full-screen sharing.
+- “Open Claude and play The Cure” runs two recognised shortcuts in order. Both must resolve before dispatch. A failure or cancellation stops the sequence. Dictation and unrecognised multi-step tasks keep their original text.
+- “Open music” opens the folder. “Play SOS by ABBA” matches a single audio file in that folder. Set `match_music_files` to true in local/config/aliases.json to index filenames. The index refreshes when the directory changes. Use the songs object for exceptions, for example `"songs": {"the cure": "Olivia Rodrigo - the cure Official Music Video.mp3"}`. Use filenames only.
+- “Go on YouTube and play SOS” opens the video when the matched filename ends in a YouTube ID in brackets. Otherwise Firefox opens YouTube results. “Search up this song” gives you 15 seconds to say “play” followed by the title. A search sends the title to YouTube.
+- “Download this song” reads the current Firefox video using Accessibility. You can also type `download https://www.youtube.com/watch?v=B402rKl4bUg`. Only download material you have permission to save. This requires full-screen sharing in Drive or Background, yt-dlp and ffmpeg. Only the selected video goes to the configured music folder. Stop cancels the download.
+- While Spark plans, a recognised local song can play through ~/.nix-profile/bin/mpv without taking focus. Say “stop music” to stop that player. When no planner is running, songs open in the default macOS player. Other desktop actions still use Switch task or Do next.
