@@ -9,6 +9,9 @@
 //! (WM_SIZE, WM_ACTIVATE) never finds it borrowed.
 
 pub mod host;
+pub mod launch;
+pub mod overlay;
+pub mod owner;
 pub mod proc;
 pub mod web;
 
@@ -54,6 +57,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use crate::app::bridge::UiMsg;
 use crate::app::instance;
 use host::{Action, Event, Host, Target, Wake};
+use overlay::Overlay;
 use web::WebView;
 
 const WM_APP_EVENT: u32 = WM_APP + 1;
@@ -68,14 +72,19 @@ const MAX_SIZE: (i32, i32) = (520, 800);
 
 enum Input {
     Ui(UiMsg),
+    /// From the floating drop's page.
+    Overlay(UiMsg),
     Event(Event),
     Shown(Option<String>),
     Target(Option<Target>),
+    /// Ctrl+Space.
+    Hotkey,
 }
 
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
     static PANEL: RefCell<Option<WebView>> = const { RefCell::new(None) };
+    static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
     static QUEUE: RefCell<VecDeque<Input>> = const { RefCell::new(VecDeque::new()) };
     static EVENTS: RefCell<Option<Receiver<Event>>> = const { RefCell::new(None) };
     static PUMPING: Cell<bool> = const { Cell::new(false) };
@@ -113,9 +122,14 @@ fn pump() {
             while let Some(input) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
                 match input {
                     Input::Ui(m) => host.on_ui(m),
+                    // The overlay window's own business: no controller call.
+                    Input::Overlay(UiMsg::OverlayRects { rects, shown }) => with_overlay(|o| o.set_rects(rects, shown)),
+                    Input::Overlay(UiMsg::OverlayInput { open }) => with_overlay(|o| o.set_input_open(open)),
+                    Input::Overlay(m) => host.on_overlay(m),
                     Input::Event(e) => host.on_event(e),
                     Input::Shown(reason) => host.shown(reason),
                     Input::Target(t) => host.set_target(t),
+                    Input::Hotkey => host.hotkey(),
                 }
             }
             host.take_actions()
@@ -130,9 +144,32 @@ fn pump() {
     PUMPING.with(|p| p.set(false));
 }
 
+fn with_overlay(f: impl FnOnce(&mut Overlay)) {
+    OVERLAY.with(|o| {
+        if let Ok(mut o) = o.try_borrow_mut()
+            && let Some(o) = o.as_mut()
+        {
+            f(o)
+        }
+    });
+}
+
 fn act(a: Action) {
     let hwnd = main_hwnd();
     match a {
+        Action::PostOverlay(json) => {
+            #[cfg(debug_assertions)]
+            test_hook::record_overlay(&json);
+            with_overlay(|o| o.post(&json));
+        }
+        Action::OverlayShow => with_overlay(|o| {
+            if !o.visible {
+                o.show();
+                #[cfg(debug_assertions)]
+                test_hook::record_overlay(&test_hook::overlay_facts(o.hwnd));
+            }
+        }),
+        Action::OverlayHide => with_overlay(Overlay::hide),
         Action::Post(json) => {
             #[cfg(debug_assertions)]
             test_hook::record(&json);
@@ -188,6 +225,11 @@ fn act(a: Action) {
             PANEL.with(|p| {
                 if let Some(p) = p.borrow_mut().take() {
                     p.close();
+                }
+            });
+            OVERLAY.with(|o| {
+                if let Some(o) = o.borrow_mut().take() {
+                    o.close();
                 }
             });
             // SAFETY: our own window; WM_DESTROY ends the message loop.
@@ -338,9 +380,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // SAFETY: read-only.
             let front = unsafe { GetForegroundWindow() };
             push(Input::Target(target_of(front)));
-            let consented = HOST.with(|h| h.try_borrow().ok().and_then(|h| h.as_ref().map(|h| h.state.consented)));
-            let reason = (!consented.unwrap_or(false)).then(|| "session".to_string());
-            push(Input::Shown(reason));
+            push(Input::Hotkey);
             return LRESULT(0);
         }
         WM_ACTIVATE => {
@@ -575,6 +615,21 @@ pub fn run() -> i32 {
         Ok(p) => PANEL.with(|c| *c.borrow_mut() = Some(p)),
         Err(e) => return fail(&e),
     }
+    // The floating drop, hidden until a live session starts. Without it the
+    // app still works; a session then says it cannot start.
+    let overlay = Overlay::create(&env, instance(), |json| {
+        #[cfg(debug_assertions)]
+        test_hook::record_overlay_page(&json);
+        if let Some(m) = UiMsg::parse(&json) {
+            // Consent and the speech download count from the panel only.
+            if !matches!(m, UiMsg::GiveConsent | UiMsg::InstallSpeech | UiMsg::StartSession) {
+                push(Input::Overlay(m));
+            }
+        }
+    });
+    if let Ok(o) = overlay {
+        OVERLAY.with(|c| *c.borrow_mut() = Some(o));
+    }
 
     let (tx, rx) = mpsc::channel();
     EVENTS.with(|e| *e.borrow_mut() = Some(rx));
@@ -653,11 +708,38 @@ mod test_hook {
 
     /// Only the type of what the page sent: a saveKey message carries a key.
     pub fn record_page(json: &str) {
+        append("page.jsonl", &type_only(json));
+    }
+
+    /// What the host posted to the floating drop.
+    pub fn record_overlay(json: &str) {
+        append("overlay.jsonl", json);
+    }
+
+    /// The type of what the floating drop's page sent.
+    pub fn record_overlay_page(json: &str) {
+        append("overlay-page.jsonl", &type_only(json));
+    }
+
+    fn type_only(json: &str) -> String {
         let kind = serde_json::from_str::<serde_json::Value>(json)
             .ok()
             .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_owned))
             .unwrap_or_default();
-        append("page.jsonl", &serde_json::json!({ "type": kind }).to_string());
+        serde_json::json!({ "type": kind }).to_string()
+    }
+
+    /// The overlay window as the system sees it, for the tests.
+    pub fn overlay_facts(hwnd: HWND) -> String {
+        use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowDisplayAffinity, GetWindowLongPtrW};
+        let mut affinity = 0u32;
+        // SAFETY: plain reads of our own window.
+        let ex = unsafe {
+            let _ = GetWindowDisplayAffinity(hwnd, &mut affinity);
+            GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        };
+        serde_json::json!({ "type": "_overlay", "hwnd": hwnd.0 as isize, "affinity": affinity, "exstyle": ex })
+            .to_string()
     }
 
     fn append(name: &str, line: &str) {
@@ -686,8 +768,24 @@ mod test_hook {
         }
         READ.with(|r| r.set(text.len()));
         for line in text[done..].lines().filter(|l| !l.trim().is_empty()) {
-            if let Some(m) = UiMsg::parse(line) {
-                push(Input::Ui(m));
+            let v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+            match v.get("type").and_then(|t| t.as_str()) {
+                // Ctrl+Space without pressing it.
+                Some("_hotkey") => push(Input::Hotkey),
+                // Screenshots of the drop: capture exclusion off, then on.
+                Some("_capturable") => {
+                    let on = v.get("on").and_then(|o| o.as_bool()).unwrap_or(false);
+                    super::with_overlay(|o| o.set_capturable(on));
+                }
+                _ => {
+                    if let Some(m) = UiMsg::parse(line) {
+                        if v.get("_from").and_then(|f| f.as_str()) == Some("overlay") {
+                            push(Input::Overlay(m));
+                        } else {
+                            push(Input::Ui(m));
+                        }
+                    }
+                }
             }
         }
     }

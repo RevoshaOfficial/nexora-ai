@@ -20,15 +20,20 @@ function reportRects() {
     for (const node of [$('summary'), $('caption')]) {
       if (node.scrollHeight > node.clientHeight) targets.push(node);
     }
-    const rects = targets.filter(node => !node.disabled).map(node => {
+    const box = node => {
       const { left, top, right, bottom } = node.getBoundingClientRect();
       const x = Math.floor(left), y = Math.floor(top);
       return { x, y, w: Math.ceil(right) - x, h: Math.ceil(bottom) - y };
-    }).filter(rect => rect.w && rect.h);
-    const serialized = JSON.stringify(rects);
+    };
+    const rects = targets.filter(node => !node.disabled).map(box).filter(rect => rect.w && rect.h);
+    // What is drawn: the host shows only these areas, so the rest of the
+    // window is see-through and click-through.
+    const shown = main.hidden ? [] : ['bar', 'caption', 'entry', 'confirmation']
+      .map($).filter(node => !node.hidden).map(box).filter(rect => rect.w && rect.h);
+    const serialized = JSON.stringify([rects, shown]);
     if (serialized !== lastRects) {
       lastRects = serialized;
-      send({ type: 'overlayRects', rects });
+      send({ type: 'overlayRects', rects, shown });
     }
   });
 }

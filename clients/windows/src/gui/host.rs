@@ -3,21 +3,31 @@
 //! threads (the brain, keys, updates, tasks). Workers send [`Event`]s back and
 //! wake the UI thread with a window message; nothing here blocks the window.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::fakes;
 use freefall_client_core::protocol::{DEFAULT_BRAIN_URL, Mode};
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunEvent, RunHooks};
+use freefall_client_core::runner::{
+    self, Args, FAKE_TARGET, RunEvent, RunHooks, SessionHooks, SessionInput, SessionOptions,
+};
 
 use crate::app::brain::{self, KeyInfo, PythonSource, UpdateCheck};
 use crate::app::bridge::{self, HostMsg, State, UiMsg, Update};
 use crate::app::settings::Settings;
 use crate::app::steps::Steps;
+use crate::gui::owner::{self, Owner};
 use crate::gui::proc;
+
+/// How long a confirmation waits for the user; then it is a no.
+const CONFIRM_WAIT: Duration = Duration::from_secs(60);
+
+/// Confirmations waiting for the user, by id: the answer goes to the session.
+type Confirms = Arc<Mutex<HashMap<String, Sender<bool>>>>;
 
 /// What a worker reports to the UI thread.
 pub enum Event {
@@ -41,6 +51,19 @@ pub enum Event {
     /// Messages for the page from a task.
     Task(Vec<HostMsg>),
     TaskDone(u64),
+    /// Messages for the floating drop from the live session.
+    Session(Vec<HostMsg>),
+    /// The brain asks before a risky action.
+    Confirm {
+        id: String,
+        summary: String,
+    },
+    ConfirmClosed(String),
+    /// From a request to the agent's first action, in milliseconds.
+    Latency(u64),
+    /// The live session could not start or broke off.
+    SessionFailed(String),
+    SessionEnded(u64),
 }
 
 /// How a worker reaches the UI thread: the channel, then a window message.
@@ -62,7 +85,13 @@ impl Wake {
 /// borrow of the controller held).
 pub enum Action {
     Post(String),
-    Show { focus: Option<Option<String>> },
+    /// To the floating drop's page.
+    PostOverlay(String),
+    OverlayShow,
+    OverlayHide,
+    Show {
+        focus: Option<Option<String>>,
+    },
     Hide,
     OpenLog(PathBuf),
     Quit,
@@ -71,6 +100,11 @@ pub enum Action {
 struct Task {
     id: u64,
     stop: Arc<AtomicBool>,
+}
+
+struct Live {
+    id: u64,
+    inbox: Sender<SessionInput>,
 }
 
 /// The app that was in front before Freefall: Background mode works in it.
@@ -99,6 +133,15 @@ pub struct Host {
     target: Option<Target>,
     out: Vec<Action>,
     quitting: bool,
+    /// The owner token of the brain we started (None for a reused brain).
+    owner: Option<Arc<Owner>>,
+    /// The token of the brain being started, until it answers.
+    starting_owner: Option<Arc<Owner>>,
+    live: Option<Live>,
+    next_live: u64,
+    confirms: Confirms,
+    /// Where the app notes what it measured (latency), next to brain.log.
+    app_log: PathBuf,
 }
 
 impl Host {
@@ -111,6 +154,9 @@ impl Host {
             mode: settings.mode.clone(),
             consented: settings.consented,
             version,
+            // No speech model in this build yet: the session is typed.
+            voice: false,
+            speech: Some(bridge::Speech::default()),
             ..State::default()
         };
         let mut host = Host {
@@ -129,6 +175,12 @@ impl Host {
             target: None,
             out: Vec::new(),
             quitting: false,
+            owner: None,
+            starting_owner: None,
+            live: None,
+            next_live: 1,
+            confirms: Arc::new(Mutex::new(HashMap::new())),
+            app_log: data_dir.join("logs").join("app.log"),
         };
         host.refresh_keys(true);
         host.check_update();
@@ -149,7 +201,21 @@ impl Host {
     }
 
     fn send_state(&mut self) {
-        self.post(HostMsg::State(Box::new(self.state.clone())));
+        let state = HostMsg::State(Box::new(self.state.clone())).to_json();
+        self.out.push(Action::Post(state.clone()));
+        self.out.push(Action::PostOverlay(state));
+    }
+
+    fn post_overlay(&mut self, m: HostMsg) {
+        self.out.push(Action::PostOverlay(m.to_json()));
+    }
+
+    fn session_status(&self) -> HostMsg {
+        HostMsg::Session {
+            status: if self.live.is_some() { "listening" } else { "off" }.into(),
+            muted: false,
+            detail: None,
+        }
     }
 
     pub fn set_target(&mut self, target: Option<Target>) {
@@ -215,17 +281,115 @@ impl Host {
                 self.save_settings();
                 self.send_state();
             }
-            UiMsg::StartSession => {
-                if !self.settings.consented {
-                    self.post(HostMsg::Focus {
-                        reason: Some("session".into()),
-                    });
-                } else {
-                    self.notice("info", "Live sessions are not in this build yet; type a task instead.");
-                }
-            }
-            UiMsg::EndSession => {}
+            UiMsg::StartSession => self.start_session(),
+            UiMsg::EndSession => self.end_session(),
+            UiMsg::SessionText { text } => self.session_text(text),
+            UiMsg::Confirm { id, allow } => self.answer(&id, allow),
             _ => {}
+        }
+    }
+
+    /// A message from the floating drop's page. Consent and the speech
+    /// download count only from the panel, never from here.
+    pub fn on_overlay(&mut self, msg: UiMsg) {
+        if self.quitting {
+            return;
+        }
+        match msg {
+            UiMsg::Ready => {
+                let state = HostMsg::State(Box::new(self.state.clone()));
+                self.post_overlay(state);
+                let status = self.session_status();
+                self.post_overlay(status);
+            }
+            UiMsg::EndSession => self.end_session(),
+            UiMsg::SessionText { text } => self.session_text(text),
+            UiMsg::Confirm { id, allow } => self.answer(&id, allow),
+            _ => {}
+        }
+    }
+
+    /// Ctrl+Space: before consent, the panel with its consent screen; after,
+    /// start the live session or end it.
+    pub fn hotkey(&mut self) {
+        if !self.settings.consented {
+            self.out.push(Action::Show {
+                focus: Some(Some("session".into())),
+            });
+        } else if self.live.is_some() {
+            self.end_session();
+        } else {
+            self.start_session();
+        }
+    }
+
+    // ------------------------------------------------------------- live session
+    fn start_session(&mut self) {
+        if !self.settings.consented {
+            // The host enforces consent: nothing starts without it.
+            self.out.push(Action::Show {
+                focus: Some(Some("session".into())),
+            });
+            return;
+        }
+        if self.live.is_some() {
+            return;
+        }
+        if self.task.is_some() {
+            return self.notice("info", "Freefall is still working on a task. Stop it first, or wait.");
+        }
+        if self.state.brain != "ready" || self.state.needs_setup {
+            return self.notice("error", "Freefall is not ready yet.");
+        }
+        let Some(owner) = self.owner.clone() else {
+            return self.notice(
+                "error",
+                "A live session needs the brain Freefall starts itself, and another Freefall brain is running \
+                 (perhaps from freefall.cmd). Close it, then choose Retry.",
+            );
+        };
+        let id = self.next_live;
+        self.next_live += 1;
+        let (tx, rx) = mpsc::channel();
+        self.live = Some(Live { id, inbox: tx });
+        self.out.push(Action::Hide);
+        self.out.push(Action::OverlayShow);
+        self.post_overlay(HostMsg::Session {
+            status: "starting".into(),
+            muted: false,
+            detail: None,
+        });
+        let wake = self.wake.clone();
+        let confirms = self.confirms.clone();
+        let log = self.app_log.clone();
+        std::thread::spawn(move || run_live(id, owner, rx, confirms, wake, log));
+    }
+
+    fn end_session(&mut self) {
+        if let Some(live) = &self.live {
+            let _ = live.inbox.send(SessionInput::End);
+        }
+        // Waiting confirmations end as a no.
+        if let Ok(mut c) = self.confirms.lock() {
+            c.clear();
+        }
+    }
+
+    fn session_text(&mut self, text: String) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(live) = &self.live else { return };
+        if live.inbox.send(SessionInput::Text(text.clone())).is_ok() {
+            self.post_overlay(HostMsg::Heard { text, is_final: true });
+        }
+    }
+
+    fn answer(&mut self, id: &str, allow: bool) {
+        let waiting = self.confirms.lock().ok().and_then(|mut c| c.remove(id));
+        if let Some(tx) = waiting {
+            let _ = tx.send(allow);
         }
     }
 
@@ -308,7 +472,9 @@ impl Host {
             b.stop();
         }
         self.ours = false;
+        self.owner = None;
         self.state.provider.clear();
+        self.end_session();
     }
 
     fn start_brain(&mut self) {
@@ -317,7 +483,19 @@ impl Host {
         self.state.brain = "starting".into();
         self.state.detail.clear();
         self.send_state();
-        let cmd = self.py.brain(self.settings.demo);
+        let mut cmd = self.py.brain(self.settings.demo);
+        // A fresh owner token for the brain we may start: it then serves
+        // this app only, and only this app may turn on Drive.
+        let owner = match Owner::new() {
+            Ok(o) => Arc::new(o),
+            Err(e) => {
+                self.state.brain = "error".into();
+                self.state.detail = e;
+                return self.send_state();
+            }
+        };
+        cmd.env.push((owner::TOKEN_ENV.into(), owner.token().into()));
+        self.starting_owner = Some(owner.clone());
         let log = self.log_path.clone();
         let slot = self.brain.clone();
         let wake = self.wake.clone();
@@ -330,7 +508,7 @@ impl Host {
                     provider,
                 })
             };
-            if let Some(provider) = answering() {
+            if let Some(provider) = answering(None) {
                 report("ready", "reused".into(), provider);
                 return;
             }
@@ -351,7 +529,7 @@ impl Host {
                     let tail = brain::log_tail(&std::fs::read_to_string(&log).unwrap_or_default(), 8);
                     return report("error", format!("The brain stopped (exit code {code}).\n{tail}"), None);
                 }
-                if let Some(provider) = answering() {
+                if let Some(provider) = answering(Some(&owner)) {
                     return report("ready", String::new(), provider);
                 }
             }
@@ -371,6 +549,7 @@ impl Host {
         self.state.brain = state.into();
         if state == "ready" {
             self.ours = detail != "reused";
+            self.owner = if self.ours { self.starting_owner.take() } else { None };
             let provider = provider.unwrap_or_default();
             self.state.provider = bridge::provider_label(&provider);
             self.state.shares_with = bridge::shares_with(&provider);
@@ -419,8 +598,8 @@ impl Host {
         if text.is_empty() {
             return;
         }
-        if self.task.is_some() {
-            return self.notice("info", "Freefall is still working on a task. Stop it first, or wait.");
+        if self.task.is_some() || self.live.is_some() {
+            return self.notice("info", "Freefall is still working. Stop it first, or wait.");
         }
         if self.state.brain != "ready" || self.state.needs_setup {
             return self.notice("error", "Freefall is not ready yet.");
@@ -464,7 +643,8 @@ impl Host {
             seconds: 15 * 60,
         };
         let wake = self.wake.clone();
-        std::thread::spawn(move || run_task(id, args, stop, wake));
+        let owner = self.owner.clone();
+        std::thread::spawn(move || run_task(id, args, stop, owner, wake));
     }
 
     // ------------------------------------------------------------- events
@@ -516,6 +696,42 @@ impl Host {
                     self.task = None;
                 }
             }
+            Event::Session(msgs) => {
+                for m in msgs {
+                    self.post_overlay(m);
+                }
+            }
+            Event::Confirm { id, summary } => {
+                self.out.push(Action::OverlayShow);
+                self.post_overlay(HostMsg::ConfirmRequest { id, summary });
+            }
+            Event::ConfirmClosed(id) => self.post_overlay(HostMsg::ConfirmClosed { id }),
+            Event::Latency(ms) => {
+                use std::io::Write;
+                let line = format!("latency: request to first action {ms} ms");
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.app_log)
+                {
+                    let _ = writeln!(f, "{line}");
+                }
+            }
+            Event::SessionFailed(why) => {
+                self.notice("error", why);
+                self.out.push(Action::Show { focus: Some(None) });
+            }
+            Event::SessionEnded(id) => {
+                if self.live.as_ref().is_some_and(|l| l.id == id) {
+                    self.live = None;
+                    if let Ok(mut c) = self.confirms.lock() {
+                        c.clear();
+                    }
+                    let off = self.session_status();
+                    self.post_overlay(off);
+                    self.out.push(Action::OverlayHide);
+                }
+            }
         }
     }
 
@@ -526,6 +742,7 @@ impl Host {
         if let Some(t) = &self.task {
             t.stop.store(true, Ordering::SeqCst);
         }
+        self.end_session();
         self.stop_brain();
         self.quitting = true;
         self.out.push(Action::Quit);
@@ -537,8 +754,13 @@ impl Host {
     }
 }
 
-/// A brain answers on the default address: its planner, or None.
-fn answering() -> Option<Option<String>> {
+/// A brain answers on the default address: its planner, or None. `owner`:
+/// the token of the brain we started, which serves only sessions proving it.
+fn answering(owner: Option<&Owner>) -> Option<Option<String>> {
+    let proof = match owner {
+        Some(o) => Some(o.prove().ok()?),
+        None => None,
+    };
     let a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -549,11 +771,12 @@ fn answering() -> Option<Option<String>> {
     };
     let mut provider = None;
     let backends = fakes::backends(None).0;
-    runner::run_with_events(
+    runner::run_as_owner(
         crate::CLIENT_NAME,
         &a,
         backends,
         RunHooks::fake(),
+        proof,
         |_| {},
         |e| {
             if let RunEvent::Session { provider: p, .. } = e {
@@ -568,7 +791,7 @@ fn answering() -> Option<Option<String>> {
 /// One typed task on its own thread, with the real Windows backends (as the
 /// command-line client's `real`). The app's Stop is Esc twice, fed to the
 /// session through the same input monitor the keyboard hook feeds.
-fn run_task(id: u64, args: Args, stop: Arc<AtomicBool>, wake: Wake) {
+fn run_task(id: u64, args: Args, stop: Arc<AtomicBool>, owner: Option<Arc<Owner>>, wake: Wake) {
     let start = Instant::now();
     let ms = move || start.elapsed().as_millis() as u64;
     let mut steps = Steps::new(id);
@@ -593,11 +816,13 @@ fn run_task(id: u64, args: Args, stop: Arc<AtomicBool>, wake: Wake) {
         };
         let wake = wake.clone();
         let steps = &mut steps;
-        runner::run_with_events(
+        let proof = owner.map(|o| o.prove()).transpose()?;
+        runner::run_as_owner(
             crate::CLIENT_NAME,
             &args,
             backends,
             hooks,
+            proof,
             |_| {},
             |e| {
                 let msgs = steps.on(&e, ms());
@@ -610,4 +835,117 @@ fn run_task(id: u64, args: Args, stop: Arc<AtomicBool>, wake: Wake) {
     let end = steps.finish(&result, ms());
     wake.send(Event::Task(end));
     wake.send(Event::TaskDone(id));
+}
+
+/// Ask the user on the floating drop; no answer within [`CONFIRM_WAIT`], or
+/// the session ending, is a no.
+fn ask(wake: &Wake, confirms: &Confirms, id: &str, summary: &str) -> bool {
+    let (tx, rx) = mpsc::channel();
+    if let Ok(mut c) = confirms.lock() {
+        c.insert(id.to_string(), tx);
+    }
+    wake.send(Event::Confirm {
+        id: id.into(),
+        summary: summary.into(),
+    });
+    let allowed = rx.recv_timeout(CONFIRM_WAIT).unwrap_or(false);
+    if let Ok(mut c) = confirms.lock() {
+        c.remove(id);
+    }
+    wake.send(Event::ConfirmClosed(id.into()));
+    allowed
+}
+
+fn status(status: &str) -> HostMsg {
+    HostMsg::Session {
+        status: status.into(),
+        muted: false,
+        detail: None,
+    }
+}
+
+/// Lines that act (not `say`, `wait`, `note`...): the first one's result is
+/// the agent's first action, for the latency note.
+fn acts(line: &str) -> bool {
+    let verb = line.split_whitespace().next().unwrap_or_default();
+    !matches!(verb, "say" | "wait" | "note" | "done" | "inspect" | "task" | "point")
+}
+
+/// The live session on its own thread: Drive on the whole screen, with the
+/// user's recorded consent, the input monitor (takeover, Esc twice), the
+/// floating drop's confirmations and the app launcher.
+fn run_live(id: u64, owner: Arc<Owner>, inbox: Receiver<SessionInput>, confirms: Confirms, wake: Wake, _log: PathBuf) {
+    let result = (|| -> Result<(), String> {
+        crate::win::init()?;
+        let backends = crate::win::backends(None, false)?;
+        let monitor = crate::win::monitor::Monitor::start()?;
+        let (nonce, proof) = owner.prove()?;
+        let check = owner.clone();
+        let asked_nonce = nonce.clone();
+        let opts = SessionOptions {
+            brain: DEFAULT_BRAIN_URL.into(),
+            mode: Mode::Drive,
+            drive_consent: true,
+            owner: Some((nonce, proof)),
+            verify_owner: Some(Box::new(move |answer: Option<&str>| {
+                check.brain_answered(&asked_nonce, answer)
+            })),
+        };
+        let ask_wake = wake.clone();
+        let hooks = SessionHooks {
+            user_events: Box::new(move || monitor.drain()),
+            inbox: Box::new(move || match inbox.try_recv() {
+                Ok(input) => Some(input),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(SessionInput::End),
+            }),
+            confirm: Box::new(move |cid: &str, summary: &str| ask(&ask_wake, &confirms, cid, summary)),
+            launcher: Box::new(crate::gui::launch::open),
+        };
+        let mut submitted: Option<Instant> = None;
+        let mut first_act: Option<String> = None;
+        let wake = wake.clone();
+        runner::run_session(crate::CLIENT_NAME, opts, backends, hooks, move |e| {
+            let mut msgs = Vec::new();
+            match e {
+                RunEvent::Session { .. } => msgs.push(status("listening")),
+                RunEvent::Submitted => {
+                    submitted = Some(Instant::now());
+                    first_act = None;
+                    msgs.push(status("thinking"));
+                }
+                RunEvent::Commands(cmds) => {
+                    if first_act.is_none() {
+                        first_act = cmds.iter().find(|(_, line)| acts(line)).map(|(c, _)| c.clone());
+                    }
+                    msgs.push(status("working"));
+                }
+                RunEvent::Result { cmd_id, .. } => {
+                    if first_act.as_deref() == Some(cmd_id.as_str())
+                        && let Some(t) = submitted.take()
+                    {
+                        wake.send(Event::Latency(t.elapsed().as_millis() as u64));
+                    }
+                }
+                RunEvent::Say(text) => msgs.push(HostMsg::Say { id: None, text }),
+                RunEvent::Task { state, .. } if matches!(state.as_str(), "done" | "stopped" | "failed") => {
+                    msgs.push(status("listening"))
+                }
+                RunEvent::TakenOver => msgs.push(status("paused")),
+                RunEvent::BrainError { message, .. } => msgs.push(HostMsg::Session {
+                    status: "error".into(),
+                    muted: false,
+                    detail: Some(message),
+                }),
+                _ => {}
+            }
+            if !msgs.is_empty() {
+                wake.send(Event::Session(msgs));
+            }
+        })
+    })();
+    if let Err(e) = result {
+        wake.send(Event::SessionFailed(format!("The live session stopped: {e}")));
+    }
+    wake.send(Event::SessionEnded(id));
 }

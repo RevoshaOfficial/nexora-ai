@@ -15,6 +15,25 @@ use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetP
 
 use crate::winlist;
 
+/// Whether `h` is one of Freefall's own windows (the app's panel or the
+/// floating drop, or a window inside them): its top-level window belongs to
+/// this process. The agent never clicks or types there, and the user's input
+/// there is not a takeover.
+pub fn own_window(h: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetWindowThreadProcessId};
+    if h.is_invalid() {
+        return false;
+    }
+    // SAFETY: plain queries on a window handle (a stale one just fails).
+    unsafe {
+        let root = GetAncestor(h, GA_ROOT);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(if root.is_invalid() { h } else { root }, Some(&mut pid));
+        pid != 0 && pid == GetCurrentProcessId()
+    }
+}
+
 /// Once per process, on the thread that runs the session: per-monitor DPI
 /// awareness (every coordinate is a physical pixel) and a COM apartment.
 pub fn init() -> Result<(), String> {

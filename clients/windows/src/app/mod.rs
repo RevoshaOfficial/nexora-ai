@@ -5,6 +5,7 @@
 pub mod brain;
 pub mod bridge;
 pub mod instance;
+pub mod open;
 pub mod settings;
 pub mod steps;
 

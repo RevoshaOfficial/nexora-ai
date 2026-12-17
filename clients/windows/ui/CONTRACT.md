@@ -156,7 +156,7 @@ UI to host (either page unless noted):
 | `sessionText` | `text` | a typed request in the session |
 | `confirm` | `id`, `allow` (bool) | answer a confirmation |
 | `mute` | `on` (bool) | stop or resume listening |
-| `overlayRects` | `rects`: [{`x`,`y`,`w`,`h`}] in CSS px | the clickable areas; everything else is click-through |
+| `overlayRects` | `rects`: [{`x`,`y`,`w`,`h`}] in CSS px; `shown`: the same for what is drawn (bar, caption, text field, confirmation) | the clickable areas; the host shows only the drawn areas, so everything else is see-through and click-through |
 | `overlayInput` | `open` (bool) | the text field opened or closed (focus allowed only while open) |
 
 Host to UI:

@@ -44,6 +44,74 @@ user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintyp
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
 WM_CLOSE = 0x0010
+OVERLAY_CLASS = "Freefall.App.Overlay"
+WDA_EXCLUDEFROMCAPTURE = 0x11
+WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x8, 0x80, 0x08000000
+VK_CONTROL, VK_SPACE, VK_ESCAPE, VK_A, VK_C = 0x11, 0x20, 0x1B, 0x41, 0x43
+INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
+KEYEVENTF_KEYUP = 0x2
+MOUSEEVENTF_MOVE = 0x1
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("pad", ctypes.c_byte * 32)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+
+
+def keys(*vks: int) -> None:
+    """Press the keys in order, then release them in reverse (a chord)."""
+    seq = [(vk, 0) for vk in vks] + [(vk, KEYEVENTF_KEYUP) for vk in reversed(vks)]
+    arr = (INPUT * len(seq))()
+    for i, (vk, flags) in enumerate(seq):
+        arr[i].type = INPUT_KEYBOARD
+        arr[i].u.ki = KEYBDINPUT(vk, 0, flags, 0, 0)
+    user32.SendInput(len(seq), arr, ctypes.sizeof(INPUT))
+
+
+def nudge_mouse() -> None:
+    """A real mouse move by the 'user' (not tagged as Freefall's input)."""
+    arr = (INPUT * 2)()
+    for i, dx in enumerate((40, -40)):
+        arr[i].type = INPUT_MOUSE
+        arr[i].u.mi = MOUSEINPUT(dx, 0, 0, MOUSEEVENTF_MOVE, 0, 0)
+    user32.SendInput(2, arr, ctypes.sizeof(INPUT))
+
+
+def clipboard_text() -> str:
+    out = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True, timeout=30
+    )
+    return out.stdout
+
 
 failures: list[str] = []
 
@@ -78,6 +146,7 @@ class App:
         self.env = env
         self.proc: subprocess.Popen[bytes] | None = None
         self.seen = 0
+        self.overlay_seen = 0
 
     def start(self) -> subprocess.Popen[bytes]:
         return subprocess.Popen([str(self.exe)], env=self.env, cwd=self.exe.parent)
@@ -116,6 +185,47 @@ class App:
             time.sleep(0.2)
         check(False, f"{what} (no matching message in {timeout:.0f} s)")
         return None
+
+    def overlay_posted(self) -> list[dict]:
+        path = self.test / "overlay.jsonl"
+        if not path.exists():
+            return []
+        out = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+        return out
+
+    def wait_overlay(self, pred, what: str, timeout: float = 60.0) -> dict | None:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            msgs = self.overlay_posted()
+            for i in range(self.overlay_seen, len(msgs)):
+                if pred(msgs[i]):
+                    self.overlay_seen = i + 1
+                    return msgs[i]
+            time.sleep(0.2)
+        check(False, f"{what} (no matching overlay message in {timeout:.0f} s)")
+        return None
+
+    def overlay_shot(self, name: str) -> None:
+        """The drop is left out of screen capture; for this picture only the
+        debug build's hook lets it in, then shuts it out again."""
+        hwnd = user32.FindWindowW(OVERLAY_CLASS, None)
+        if not hwnd:
+            return
+        self.inject({"type": "_capturable", "on": True})
+        time.sleep(0.8)
+        r = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        pad = 60
+        ImageGrab.grab(bbox=(r.left - pad, r.top, r.right + pad, r.bottom + pad), all_screens=True).save(
+            self.shots / f"{name}.png"
+        )
+        self.inject({"type": "_capturable", "on": False})
+        time.sleep(0.5)
 
     def state(self) -> dict:
         states = [m for m in self.posted() if m.get("type") == "state"]
@@ -181,6 +291,102 @@ def brains_left() -> list[str]:
         timeout=60,
     ).stdout
     return [x for x in out.splitlines() if "freefall.cli" in x and " serve" in x]
+
+
+def session(app: App) -> None:
+    """The live session with the floating drop, in Drive, against Notepad."""
+    st = lambda: app.state()  # noqa: E731
+    sess = lambda status: lambda m: m.get("type") == "session" and m.get("status") == status  # noqa: E731
+
+    # Consent first: nothing starts without it, and the drop cannot give it.
+    app.inject({"type": "startSession"})
+    f = app.wait_for(lambda m: m.get("type") == "focus", "startSession before consent", 15)
+    check(bool(f) and f.get("reason") == "session", f"startSession before consent asks for consent ({f})")
+    app.inject({"type": "giveConsent", "_from": "overlay"})
+    time.sleep(1.5)
+    check(st().get("consented") is False, "giveConsent from the drop does not count")
+    app.inject({"type": "giveConsent"})
+    app.wait_for(lambda m: m.get("type") == "state" and m.get("consented") is True, "consent recorded", 15)
+    time.sleep(1.0)
+    app.shot("09-consented")
+
+    # Ctrl+Space (a real key press: the hotkey) starts the session.
+    keys(VK_CONTROL, VK_SPACE)
+    app.wait_overlay(sess("starting"), "session starting", 15)
+    facts = app.wait_overlay(lambda m: m.get("type") == "_overlay", "the drop is shown", 15) or {}
+    ex = int(facts.get("exstyle", 0))
+    check(facts.get("affinity") == WDA_EXCLUDEFROMCAPTURE, f"the drop is left out of screen capture ({facts})")
+    check(bool(ex & WS_EX_TOPMOST) and bool(ex & WS_EX_TOOLWINDOW), "the drop is topmost and not in Alt+Tab")
+    check(bool(ex & WS_EX_NOACTIVATE), "the drop never takes focus by a click")
+    listening = app.wait_overlay(sess("listening"), "session listening", 30)
+    check(listening is not None, "the session is open (Drive, owner proved)")
+    check(not visible(window()), "the panel hides while the drop shows")
+    overlay = user32.FindWindowW(OVERLAY_CLASS, None)
+    check(bool(overlay) and user32.GetForegroundWindow() != overlay, "the drop did not take the focus")
+    time.sleep(1.0)
+    app.overlay_shot("10-drop-listening")
+
+    # "open notepad": the launcher, no model needed.
+    app.inject({"type": "sessionText", "text": "open notepad", "_from": "overlay"})
+    app.wait_overlay(sess("thinking"), "open notepad: thinking", 20)
+    notepad = 0
+    end = time.monotonic() + 30
+    while time.monotonic() < end and not notepad:
+        notepad = user32.FindWindowW("Notepad", None)
+        time.sleep(0.3)
+    check(bool(notepad), "open notepad opened Notepad")
+    app.wait_overlay(sess("listening"), "open notepad: done", 30)
+    latency = app.home / "local" / "Freefall" / "logs" / "app.log"
+    if latency.exists():
+        print("     " + latency.read_text("utf-8").strip().replace("\n", "\n     "))
+    check(latency.exists() and "first action" in latency.read_text("utf-8"), "latency to the first action noted")
+    time.sleep(1.5)
+
+    # "type ...": Drive types into Notepad (the user clicks into it first).
+    if notepad:
+        user32.SetForegroundWindow(notepad)
+        time.sleep(0.8)
+    app.inject({"type": "sessionText", "text": 'type "hello from freefall"', "_from": "overlay"})
+    app.wait_overlay(sess("thinking"), "type: thinking", 20)
+    app.wait_overlay(sess("listening"), "type: done", 60)
+    time.sleep(1.0)
+    app.full_shot("11-notepad-typed")
+    if notepad:
+        user32.SetForegroundWindow(notepad)
+        time.sleep(0.5)
+        keys(VK_CONTROL, VK_A)
+        keys(VK_CONTROL, VK_C)
+        time.sleep(0.5)
+        text = clipboard_text()
+        check("hello from freefall" in text, f"Notepad holds the typed text ({text.strip()[:60]!r})")
+
+    # A long line, then the user moves the mouse: takeover pauses the session.
+    # The pointer rests on Notepad, so the move is not over our own windows.
+    if notepad:
+        user32.SetForegroundWindow(notepad)
+        r = wintypes.RECT()
+        user32.GetWindowRect(notepad, ctypes.byref(r))
+        user32.SetCursorPos((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+        time.sleep(0.5)
+    app.inject({"type": "sessionText", "text": "type " + "slowly typed words " * 12, "_from": "overlay"})
+    app.wait_overlay(sess("working"), "long line: working", 30)
+    time.sleep(0.6)
+    nudge_mouse()
+    paused = app.wait_overlay(sess("paused"), "the mouse takes over", 20)
+    check(paused is not None, "moving the mouse while it types pauses it")
+    app.overlay_shot("12-drop-paused")
+
+    # Esc twice ends the session; the drop goes.
+    keys(VK_ESCAPE)
+    time.sleep(0.15)
+    keys(VK_ESCAPE)
+    off = app.wait_overlay(sess("off"), "Esc twice ends the session", 20)
+    check(off is not None, "Esc twice ends the session")
+    check(wait(lambda: not user32.IsWindowVisible(overlay), 10), "the drop disappears")
+    if notepad:
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(notepad, ctypes.byref(pid))
+        subprocess.run(["taskkill", "/F", "/PID", str(pid.value)], capture_output=True)
 
 
 def colours_of(app: App) -> int:
@@ -290,6 +496,8 @@ def run(app: App, before: set[int]) -> int:
     app.inject({"type": "run", "text": "drive something", "mode": "drive"})
     n = app.wait_for(lambda m: m.get("type") in ("notice", "taskStarted"), "drive answer", 20)
     check(bool(n) and n.get("type") == "notice", f"Drive without consent is refused ({n})")
+
+    session(app)
 
     # 7. Closing hides to the tray; the process stays.
     user32.PostMessageW(window(), WM_CLOSE, 0, 0)

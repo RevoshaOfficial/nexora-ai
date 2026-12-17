@@ -209,6 +209,26 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
+        // Never into Freefall's own windows (the panel, the floating drop):
+        // the agent's pointer and keys are for the user's apps only.
+        let own_at = |x: f64, y: f64| {
+            // SAFETY: a plain query; the window is only compared.
+            super::own_window(unsafe {
+                WindowFromPoint(POINT {
+                    x: x.floor() as i32,
+                    y: y.floor() as i32,
+                })
+            })
+        };
+        let moves_onto_ours = events
+            .iter()
+            .any(|e| matches!(e, PlannedEvent::MouseMove { x, y } if own_at(*x, *y)));
+        // SAFETY: a plain read.
+        let keys_into_ours = events.iter().any(|e| matches!(e, PlannedEvent::KeyDown { .. }))
+            && super::own_window(unsafe { GetForegroundWindow() });
+        if moves_onto_ours || keys_into_ours {
+            return Err("own_window: Freefall does not click or type in its own windows".into());
+        }
         // SAFETY: GetAsyncKeyState only reads key state.
         keys::modifier_guard(
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,

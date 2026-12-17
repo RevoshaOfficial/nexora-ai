@@ -70,6 +70,9 @@ pub enum UiMsg {
     },
     OverlayRects {
         rects: Vec<Rect>,
+        /// What the overlay draws; absent from an older page.
+        #[serde(default)]
+        shown: Vec<Rect>,
     },
     OverlayInput {
         open: bool,
@@ -291,7 +294,8 @@ mod tests {
                     y: 2.0,
                     w: 3.0,
                     h: 4.0
-                }]
+                }],
+                shown: Vec::new(),
             })
         );
         assert_eq!(UiMsg::parse(r#"{"type":"somethingNew","x":1}"#), None);
