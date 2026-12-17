@@ -625,6 +625,92 @@ def test_voice_confirmation_requires_visible_prompt_and_mac_reply(router, monkey
     asyncio.run(asyncio.wait_for(go(), 5))
 
 
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_automatic_reply_isolated_from_commands_and_wake(router, monkeypatch, answer):
+    from freefall.assistant import wake
+    from freefall.server.session import HEADER
+    from freefall.audio.stt import LocalWhisper
+
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", wake.SPEECH_URL)
+    monkeypatch.setattr(wake, "load_speech_detector", lambda: None)
+    stt = AsyncMock(side_effect=["open Safari", "yes but wait", answer.capitalize() + "."])
+    monkeypatch.setattr(LocalWhisper, "transcribe", stt)
+
+    async def go():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.health = SimpleNamespace(ready=lambda key: key == "speech")
+            s.capabilities.update({"assistant.voiceAnswers", "assistant.closeClaude"})
+            await s.start("close Claude", user=True)
+            key = (await until(ws, "confirm.request"))["confirm_id"]
+            s.start = AsyncMock()
+
+            def feed(token):
+                for chunk in [b"\x00\x08" * 960] * 6 + [bytes(1920)] * 11:
+                    s.media(HEADER.pack(5, 1, 1) + token.encode() + chunk)
+
+            feed(key)
+            assert s.replies.task is None
+            await s.receive(json.dumps({"type": "assistant.promptShown", "data": {"id": key}}))
+            feed("b" * 32)
+            assert s.replies.task is None
+            for _ in range(2):
+                feed(key)
+                await s.replies.task
+                await until(ws, "live.transcript", text="Please say just yes or no")
+            feed(key)
+            await s.replies.task
+            response = await until(ws, "assistant.voiceAnswer")
+            assert response == {"id": key, "answer": answer, "automatic": "yes"}
+            assert not s.pending[key].done() and not s.handsfree.window and not s.audio
+            s.start.assert_not_called()
+            s.replies.deadline = 0
+            feed(key)
+            assert stt.await_count == 3
+            await s.receive(json.dumps({"type": "assistant.replyClosed", "data": {"id": key}}))
+            assert s.replies.key is None and s.voice_prompt() == key
+            await send(ws, "confirm.reply", confirm_id=key, approved=False)
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_automatic_offer_cancel_during_inference(router, monkeypatch):
+    from freefall.assistant import wake
+    from freefall.audio.stt import LocalWhisper
+
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", wake.SPEECH_URL)
+
+    async def go():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.health = SimpleNamespace(ready=lambda key: key == "speech")
+            s.capabilities.add("assistant.voiceAnswers")
+            await s.start("when I say uni, I mean Blackboard", user=True)
+            key = (await until(ws, "assistant.offer"))["id"]
+            await s.receive(json.dumps({"type": "assistant.promptShown", "data": {"id": key}}))
+            started = asyncio.Event()
+
+            async def delayed(*args):
+                started.set()
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr(LocalWhisper, "transcribe", delayed)
+            task = s.replies.task = asyncio.create_task(s.replies.transcribe(key, bytes(1920)))
+            await started.wait()
+            await s.receive(json.dumps({"type": "assistant.replyClosed", "data": {"id": key}}))
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert s.voice_prompt() == key and "uni" not in assistant.load(assistant.ROOT).phrases
+            monkeypatch.setattr(LocalWhisper, "transcribe", AsyncMock(return_value="yes"))
+            await s.replies.transcribe(key, bytes(1920))
+            assert s.choices.pending
+            await s.choices.clear()
+            await until(ws, "assistant.offer")
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
 def test_handsfree_offer_cannot_reuse_yes_or_approve_outside_window(router, monkeypatch):
     from freefall.assistant import wake
 

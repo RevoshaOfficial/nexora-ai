@@ -385,6 +385,11 @@ final class AppState: ObservableObject {
             shortcutsChanged?()
         }
     }
+    @Published private(set) var replyID: String?
+    private var replyTimer: DispatchWorkItem?
+    private var replyOwnsMic = false
+    private var replyObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var audioReplyID: String?  // under audioWatchLock
     @Published var wakeToken: String?
     @Published var wakeState = "off"
     private var wakeObservers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -573,7 +578,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live || wakeMic)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live || wakeMic || replyID != nil)
     }
 
     /// The streaming indicator line, while connected.
@@ -624,7 +629,8 @@ final class AppState: ObservableObject {
         if usesSpark {
             let scope = captureMode == .app ? "App" : "Screen"
             let mic: String
-            if wakeMic {
+            if replyID != nil { mic = "Mic · Yes or no" }
+            else if wakeMic {
                 if wakeState == "waiting" { mic = "Mic · " + assistantPrefs.phrase }
                 else if wakeSpeaking { mic = "Hearing you" }
                 else { mic = "Mic · \(wakeSeconds)s" }
@@ -853,7 +859,11 @@ final class AppState: ObservableObject {
         s.events.assistant = { [weak self, weak s] event, data in
             guard let self, let s, self.session === s, self.usesSpark else { return }
             if event == "assistant.state" { self.updateHandsFree(data) }
-            if event == "assistant.offer" { self.assistantOffer = data }
+            if event == "assistant.offer" {
+                if let old = self.assistantOffer["id"], old == self.replyID { self.endReply() }
+                self.assistantOffer = data
+            }
+            if event == "assistant.services", data["speech"] != "ready" { self.endReply() }
             if event == "assistant.services" { self.services = data }
         }
         s.events.connected = { [weak self, weak s] created in
@@ -908,7 +918,22 @@ final class AppState: ObservableObject {
         }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
-        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live || $0.wakeMic } ?? false }
+        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live || $0.wakeMic || $0.replyID != nil } ?? false }
+        s.replyWindowActive = { [weak self] id in self?.replyID == id }
+        s.onReplyClosed = { [weak self] id in
+            if self?.replyID == id { self?.endReply() }
+        }
+        s.onReplyWindow = { [weak self, weak s] id, seconds in
+            guard let self, let s, self.session === s else { return }
+            self.endReply()
+            guard self.usesSpark, self.disclosureAccepted, self.voiceStaysLocal,
+                  MicStreamer.permission == .authorized,
+                  self.status == .connected, !self.quietSessions, self.services["speech"] == "ready",
+                  let url = BrainLaunch.sessionURL(self.brainURL), self.brain.ownerConnection(for: url) != nil,
+                  self.overlay.model.confirm?.id == id || (self.overlay.model.confirm == nil && self.assistantOffer["id"] == id)
+            else { return }
+            self.beginReply(id, seconds: seconds)
+        }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
@@ -1003,8 +1028,72 @@ final class AppState: ObservableObject {
         session?.userStop()
     }
 
+    // Borrow an active wake stream, or open a temporary mic just for this prompt.
+    func beginReply(_ id: String, seconds: Double) {
+        guard replyID == nil, id.utf8.count == 32, seconds > 0, !listening, !live,
+              wakeToken == nil || wakeMic, assistantPrefs.automaticReplies != false, !preferenceError,
+              !assistantPrefs.excludes(NSWorkspace.shared.frontmostApplication?.localizedName) else { return }
+        replyID = id
+        audioWatchLock.lock()
+        audioReplyID = id
+        audioWatchLock.unlock()
+        if !wakeMic {
+            testVoice?.stop()
+            mic.deviceID = chosenMicrophone
+            beginAudioCapture(requiresLive: false, replyOnly: true)
+            do { try mic.start(); replyOwnsMic = true }
+            catch {
+                endAudioCapture()
+                endReply()
+                overlay.model.caption("Microphone unavailable · use the buttons", stage: "CONFIRM")
+                return
+            }
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        let events: [(NotificationCenter, Notification.Name)] = [
+            (workspace, NSWorkspace.willSleepNotification),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification),
+            (DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsLocked")),
+            (workspace, NSWorkspace.didActivateApplicationNotification)
+        ]
+        for (center, name) in events {
+            let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let self, self.replyID == id else { return }
+                if name == NSWorkspace.didActivateApplicationNotification,
+                   let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                   !self.assistantPrefs.excludes(app.localizedName) { return }
+                self.endReply()
+            }
+            replyObservers.append((center, observer))
+        }
+        let timer = DispatchWorkItem { [weak self] in
+            if self?.replyID == id { self?.endReply() }
+        }
+        replyTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + min(seconds, 10), execute: timer)
+    }
+
+    func endReply() {
+        guard let id = replyID else { return }
+        replyTimer?.cancel()
+        replyTimer = nil
+        for (center, observer) in replyObservers { center.removeObserver(observer) }
+        replyObservers.removeAll()
+        audioWatchLock.lock()
+        audioReplyID = nil
+        audioWatchLock.unlock()
+        replyID = nil
+        session?.endReplyWindow(id)
+        if replyOwnsMic {
+            replyOwnsMic = false
+            endAudioCapture()
+            mic.stop()
+        }
+    }
+
     // MARK: - Local hands-free
     func setHandsFree(_ on: Bool, switchingToTalk: Bool = false) {
+        endReply()
         if !on {
             guard let token = wakeToken else { return }
             wakeToken = nil
@@ -1093,7 +1182,7 @@ final class AppState: ObservableObject {
 
     /// Starts the watchdog for one capture run and wires the mic callbacks to
     /// that run's generation, so a late callback from an earlier run is ignored.
-    private func beginAudioCapture(requiresLive: Bool, wake: Bool = false) {
+    private func beginAudioCapture(requiresLive: Bool, wake: Bool = false, replyOnly: Bool = false) {
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
@@ -1110,11 +1199,14 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.audioWatchLock.lock()
             let current = self.audioGeneration
+            let reply = self.audioReplyID
             self.audioWatchLock.unlock()
             guard current == gen else { return }
             if requiresLive && !self.live { return }
             self.audioSeq &+= 1
-            if wake { destination?.sendAudio(c, seq: self.audioSeq, wake: true) }
+            if let reply { destination?.sendReplyAudio(c, seq: self.audioSeq, id: reply) }
+            else if replyOnly { return }
+            else if wake { destination?.sendAudio(c, seq: self.audioSeq, wake: true) }
             else { self.session?.sendAudio(c, seq: self.audioSeq) }
             self.noteAudio(gen, at: self.audioClock())
         }
@@ -1173,7 +1265,7 @@ final class AppState: ObservableObject {
     /// without PCM stops: Live ends, push to talk stops listening. Quiet
     /// audio still delivers PCM, so it stays healthy.
     func checkMicrophoneAudio() {
-        guard listening || live || wakeMic else { return }
+        guard listening || live || wakeMic || replyID != nil else { return }
         let now = audioClock()
         audioWatchLock.lock()
         let stalled = audioWatch.check(now: now)
@@ -1223,6 +1315,7 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
+        endReply()
         if listening { stopListening() }
         mic.deviceID = chosenMicrophone
         beginAudioCapture(requiresLive: true)

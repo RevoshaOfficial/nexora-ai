@@ -75,6 +75,8 @@ class Choices:
         if self.timer:
             self.timer.cancel()
         if self.pending:
+            if self.s.replies.key == self.pending[0]:
+                self.s.replies.close()
             self.pending = None
             await self.s.emit("assistant.offer")
 

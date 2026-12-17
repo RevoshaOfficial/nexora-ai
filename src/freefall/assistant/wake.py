@@ -91,6 +91,85 @@ class SpeechDetector:
         return speech
 
 
+class ReplyListener:
+    """One bounded, local-only reply. Never send ambient audio to command routing."""
+
+    def __init__(self, session):
+        self.s = session
+        self.key = self.vad = self.task = self.speech = None
+        self.deadline = 0.0
+
+    def close(self):
+        self.key = self.vad = None
+        if self.task and not self.task.done() and self.task is not asyncio.current_task():
+            self.task.cancel()
+        self.task = None
+
+    def shown(self, key):
+        self.close()
+        self.key = key
+        self.deadline = time.monotonic() + 10
+
+    def active(self, key):
+        return (key and self.key == key and time.monotonic() < self.deadline
+                and self.s.pending_prompt() == key and self.s.handsfree.allowed())
+
+    def feed(self, payload):
+        if len(payload) != 32 + 1920 or not self.active(self.key) or payload[:32] != self.key.encode():
+            return
+        if self.task and not self.task.done():
+            return
+        if self.vad is None:
+            self.s.handsfree.discard_partial()
+            if self.speech is None:
+                self.speech = load_speech_detector()
+            if self.speech:
+                self.speech.reset()
+            self.vad = EnergyVAD(rate=24000, hangover_ms=380, start_ms=60 if self.speech else 90,
+                                 max_utterance_s=4)
+        pcm = payload[32:]
+        voiced = self.speech.voiced(pcm) if self.speech else None
+        for event in self.vad.feed(pcm, emit_speech=False, speech=voiced):
+            if event.kind == "end" and len(event.pcm) < 4 * 48000:
+                self.task = asyncio.create_task(self.transcribe(self.key, event.pcm))
+
+    async def transcribe(self, key, pcm):
+        try:
+            if not self.active(key):
+                return
+            async with asyncio.timeout(self.deadline - time.monotonic()):
+                text = await make_stt(self.s.cfg.stt, self.s.cfg).transcribe(pcm, 24000)
+            if not self.active(key) or self.s.voice_prompt() != key:
+                return
+            answer = (text or "").strip().casefold().rstrip(".!?,")
+            if is_stop(answer):
+                await self.s.stop()
+            elif answer in ("yes", "no"):
+                await self.s.answer_prompt(key, answer, automatic=True)
+            elif answer:
+                await self.s.assistant_notice("Please say just yes or no")
+        except TimeoutError:
+            return
+        except Exception as exc:
+            logging.warning("Local confirmation unavailable: %s", type(exc).__name__)
+            if self.active(key):
+                await self.s.assistant_notice("Use the buttons to answer")
+
+
+def load_speech_detector():
+    try:
+        path = str(ROOT / "modules/wake")
+        if path not in sys.path:
+            sys.path.append(path)
+        import numpy
+        import sherpa_onnx
+
+        return SpeechDetector(numpy, sherpa_onnx)
+    except Exception as exc:
+        logging.warning("Silero unavailable, using energy detection: %s", exc)
+        return None
+
+
 class Detector:
     def __init__(self, phrase="Yo Chat"):
         path = str(ROOT / "modules/wake")
@@ -100,11 +179,7 @@ class Detector:
         import sherpa_onnx
 
         self.np = numpy
-        try:
-            self.speech = SpeechDetector(numpy, sherpa_onnx)
-        except Exception as exc:
-            logging.warning("Silero unavailable, using energy detection: %s", exc)
-            self.speech = None
+        self.speech = load_speech_detector()
         self.keyword = "HEY_CHAT" if phrase == "Hey Chat" else "YO_CHAT"
         d = ROOT / "models/wake"
         self.model = sherpa_onnx.KeywordSpotter(
@@ -262,6 +337,20 @@ class HandsFree:
             seconds=str(max(0, math.ceil(remaining))),
             speaking="yes" if self.window.speaking else "no",
         )
+
+    def discard_partial(self):
+        # The Mac is lending its wake stream to a prompt. Don't splice speech
+        # from opposite sides of that gap into a new command.
+        self.backlog.clear()
+        self.preview_sent = False
+        if self.early:
+            self.early.cancel()
+            self.early = None
+        if self.window:
+            until, first = self.window.until, self.window.first
+            self.window.reset()
+            self.window.until, self.window.first = until, first
+            asyncio.create_task(self.report())
 
     def feed(self, pcm):
         if not self.window:

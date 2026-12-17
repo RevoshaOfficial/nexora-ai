@@ -383,6 +383,11 @@ struct SettingsView: View {
             }
             if state.usesSpark {
                 Section(header: FormHeader("Hands-free")) {
+                    Toggle("Listen for confirmation replies", isOn: Binding(
+                        get: { state.assistantPrefs.automaticReplies ?? true },
+                        set: { state.assistantPrefs.automaticReplies = $0 }))
+                    Text("Opens the Mac microphone for up to 10 seconds per prompt, even with hands-free off. Anyone nearby can answer yes or no.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                     Picker("Wake phrase", selection: $state.assistantPrefs.phrase) {
                         Text("Yo Chat").tag("Yo Chat")
                         Text("Hey Chat").tag("Hey Chat")

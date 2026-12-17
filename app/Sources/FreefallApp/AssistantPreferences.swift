@@ -2,6 +2,8 @@ import Foundation
 
 /// The microphone switch itself deliberately never persists.
 struct AssistantPreferences: Codable, Equatable {
+    // Missing in older voice.json files.
+    var automaticReplies: Bool?
     var phrase = "Yo Chat"
     var seconds = 15
     var edge = 1280

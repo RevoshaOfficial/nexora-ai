@@ -46,6 +46,37 @@ private func watchState(_ mic: FakeMic) -> AppState {
     return s
 }
 
+@MainActor @Test func automaticReplyOwnsOnlyTemporaryCapture() async throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let id = String(repeating: "a", count: 32)
+    state.beginReply(id, seconds: 0.05)
+    #expect(mic.starts == 1 && state.replyID == id && !state.listening)
+    #expect(state.menuBarActivity.microphoneOpen)
+    state.beginReply(id, seconds: 10)
+    #expect(mic.starts == 1)
+    try await Task.sleep(nanoseconds: 150_000_000)
+    #expect(state.replyID == nil && mic.stops == 1)
+    state.beginReply(id, seconds: 10)
+    state.session = nil
+    #expect(state.replyID == nil && mic.stops == 2)
+}
+
+@MainActor @Test func automaticReplyRespectsWakeMicAndOptOut() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let id = String(repeating: "b", count: 32)
+    state.wakeState = "waiting"
+    state.beginReply(id, seconds: 10)
+    #expect(state.replyID == id && mic.starts == 0)
+    state.endReply()
+    #expect(mic.stops == 0 && state.wakeMic)
+    state.wakeState = "off"
+    state.assistantPrefs.automaticReplies = false
+    state.beginReply(id, seconds: 10)
+    #expect(state.replyID == nil && mic.starts == 0)
+}
+
 // MARK: - Pure watchdog
 
 @Test func watchWarnsOnceAfterNoAudioAndRecoversWhenAudioReturns() {
