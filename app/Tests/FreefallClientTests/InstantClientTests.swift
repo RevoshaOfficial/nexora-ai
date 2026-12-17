@@ -26,6 +26,33 @@ import Testing
         return e
     }
 
+    @Test func socialTimerOnlyAfterSuccessfulFirefoxOpen() {
+        let opens = Opens()
+        let firefox = URL(fileURLWithPath: "/Applications/Firefox.app")
+        var timers = [String]()
+        for mode in [InputMode.dryRun, .guide, .drive, .background] {
+            let e = executor(mode, opens: opens)
+            e.assistantFirefox = true
+            e.firefoxURL = { firefox }
+            e.startSocialTimer = { timers.append($0) }
+            let count = timers.count
+            for link in ["https://www.instagram.com/", "https://www.tiktok.com/"] {
+                _ = e.execute(.open(target: link), mapping: nil)
+                if mode == .drive || mode == .background {
+                    #expect(opens.calls.last?.0 == .link(url: URL(string: link)!, browser: firefox))
+                }
+            }
+            _ = e.execute(.open(target: "https://www.tiktok.com.example.org/"), mapping: nil)
+            e.performOpen = { _, _ in "open_failed" }
+            _ = e.execute(.open(target: "https://www.tiktok.com/"), mapping: nil)
+            #expect(Array(timers.dropFirst(count)) == (mode == .drive || mode == .background ? ["Reels", "TikTok"] : []))
+        }
+        #expect(SocialCountdown.remaining(300) == "5:00")
+        #expect(SocialCountdown.remaining(59.8) == "1:00")
+        #expect(SocialCountdown.remaining(0.2) == "0:01")
+        #expect(SocialCountdown.remaining(-0.2) == "Time’s up")
+    }
+
     @Test func assistantWebShortcutsUseFirefox() throws {
         let opens = Opens()
         let drive = executor(.drive, opens: opens)

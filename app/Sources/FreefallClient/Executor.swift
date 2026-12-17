@@ -885,6 +885,9 @@ public final class Executor {
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
     public var assistantFirefox = Bundle.main.object(forInfoDictionaryKey: "FreefallSparkModel") != nil
+    var startSocialTimer: (String) -> Void = { site in
+        DispatchQueue.main.async { SocialCountdown.shared.start(site) }
+    }
     public var firefoxURL: () -> URL? = {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: "org.mozilla.firefox")
     }
@@ -964,6 +967,13 @@ public final class Executor {
                                observed: ["open": "app", "opened_app": app.localizedName ?? name])
         }
         if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if assistantFirefox, case .link(let url, _) = target {
+            switch url.absoluteString {
+            case "https://www.instagram.com/": startSocialTimer("Reels")
+            case "https://www.tiktok.com/": startSocialTimer("TikTok")
+            default: break
+            }
+        }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.

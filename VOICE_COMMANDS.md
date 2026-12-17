@@ -6,6 +6,7 @@ Hold the talk keys, or enable hands-free and start with “Yo Chat”. Try “Yo
 |---|---|
 | Apps | “Fire up Clawd” · “Switch over to Kitty” · “Close Claude” · “Open VS Code” |
 | Sites | “Take me to Blackboard” · “Show me my inbox” · “Open the browser” |
+| Timed breaks | “Open Reels” opens Instagram · “Open TikTok” opens TikTok. Each starts a fresh five-minute timer in the top right. Drag it to move it or click × to dismiss. The chime leaves Firefox open. |
 | Windows | “Snap left” · “Centre this window” · “Move this to the other monitor” · “Hide everything else” |
 | Browser | “Give me a fresh tab” · “One tab right” · “Bring that tab back” · “Copy this link” · “Reload without cache” |
 | Finder | “Show my downloads” · “Go up a folder” · “Preview this file” · “Show file info” · “Make a folder” |
