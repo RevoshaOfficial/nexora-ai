@@ -10,7 +10,7 @@ test -x "$python" || exit 1
 mkdir -p local/cache/tmp local/logs
 export CLANG_MODULE_CACHE_PATH="$PWD/local/cache/clang" TMPDIR="$PWD/local/cache/tmp"
 installed="$root/local/YoChat.app/Contents/Info.plist"
-previous=$(stat -f '%d:%i:%m' "$installed" 2>/dev/null || echo missing)
+previous=$(/usr/bin/stat -f '%d:%i:%m' "$installed" 2>/dev/null || echo missing)
 swift build --package-path app --cache-path "$PWD/local/cache/swift" -c release --product YoChat
 stage=$(mktemp -d "$TMPDIR/build.XXXXXXXX")
 dest="$stage/YoChat.app"
@@ -48,7 +48,7 @@ codesign --force --options runtime --entitlements app/Resources/Freefall.entitle
 codesign --verify --strict "$dest"
 # Atomically swap complete bundles. Never truncate a running executable.
 cd "$root"
-if [ "$(stat -f '%d:%i:%m' "$installed" 2>/dev/null || echo missing)" != "$previous" ]; then
+if [ "$(/usr/bin/stat -f '%d:%i:%m' "$installed" 2>/dev/null || echo missing)" != "$previous" ]; then
     echo "Another build changed the installed app. Keeping that installation." >&2
     exit 1
 fi
