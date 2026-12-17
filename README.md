@@ -1,3 +1,17 @@
+# Nexora AI
+
+Nexora AI is an open-source desktop assistant project for voice interaction, screen understanding and user-controlled actions. We are starting with macOS on Intel and Apple Silicon. Windows support is planned.
+
+**Development status** · Source setup only. The application, installation instructions and download links below still refer to Freefall. There is no Nexora AI release yet.
+
+[Project status](PROJECT_STATUS.md) · [Roadmap](ROADMAP.md) · [Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Development instructions](AGENTS.md)
+
+Based on [Freefall](https://github.com/walidboulanouar/freefall), copyright © 2026 Freefall contributors, under the [MIT license](LICENSE).
+
+---
+
+## Original Freefall documentation
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">

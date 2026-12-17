@@ -1,0 +1,31 @@
+# Nexora AI architecture
+
+This describes the inherited Freefall 0.3.0 code at [301ada2](https://github.com/walidboulanouar/freefall/commit/301ada2acee930cbfc0c39f4c65ed1cbb7081da7). The app still uses Freefall identifiers. Nexora-specific packaging and identity are planned.
+
+## One interaction
+
+1. The Swift app manages settings and permissions. The client captures authorized audio, screen frames and available accessibility information.
+2. The app starts the Python service through `BrainProcess`. The local WebSocket carries session events. App-launched sessions use a per-launch secret and nonce-based HMAC proofs. A manually started service has different trust assumptions.
+3. The Python session selects a provider. Text, frames or audio can leave the machine depending on provider and mode. Local speech recognition alone does not make a session offline.
+4. The parser interprets streamed commands. The safety gate, confirmation flow and dispatch checks decide which actions can proceed. The client performs permitted input or displays guidance. Cancellation must stop pending work and release held input.
+5. The next frame provides feedback. Redact sensitive content from errors, traces and diagnostics at every boundary.
+
+## Where changes belong
+
+| Component | Entry points | Responsibility |
+| --- | --- | --- |
+| Mac app | `app/Sources/FreefallApp`, `app/Resources` | Menu bar, onboarding, settings, app lifecycle, bundle declarations |
+| Swift libraries | `app/Sources/FreefallCore`, `app/Sources/FreefallClient` | Protocol, planning, capture, overlays, audio, service startup, input and emergency stop |
+| Local service | `src/freefall/cli.py`, `src/freefall/server/` | Startup, local authentication, session state and dispatch |
+| Model and voice | `src/freefall/brain/`, `providers/`, `live/`, `audio/` under `src/freefall` | Prompt construction, streamed responses, provider adapters, transcription |
+| Action safety | `src/freefall/commands.py`, `safety/`, `privacy.py`, `redact.py` under `src/freefall` | Grammar, risk decisions, outbound data control and error scrubbing |
+| Shared interfaces | `protocol/`, `clients/`, `tests/`, `app/Tests/` | Wire contracts, Rust clients, gate and parser parity fixtures, regression tests |
+| Distribution | `app/scripts/bundle.sh`, `scripts/build_dmg.sh`, `scripts/dmg_brain.py` | App bundles, Python runtime, signing and installer checks |
+
+## Build constraints and trust boundaries
+
+- SwiftPM tools 6.0, Swift 5 language mode, macOS 14.0 minimum in the package and plist. No remote Swift packages are declared. Apple frameworks include ScreenCaptureKit, AVFoundation, Speech, AppKit and ApplicationServices. The test wrapper configures the Command Line Tools testing framework.
+- Python 3.11 or later. Prefer 3.12 or 3.13 for the pinned local speech stack. See [pyproject.toml](pyproject.toml) for MCP, WebSockets, HTTP, Pillow, PyObjC, optional sounddevice, ONNX Runtime and dev pins. Review the separate runtime hash locks when changing dependencies.
+- Rust 1.98.1 is selected by the [Makefile](Makefile) for client checks. Cross-compilation does not validate native UI or OS permission behavior.
+- The app still uses `ai.freefall.app`, Freefall storage and the upstream update configuration. The source update key list is empty. Do not distribute a Nexora build until update trust, signing, data separation and migration have been verified.
+- The local control channel uses a Unix socket on macOS and loopback with a token on Windows. Keep service access local. Test stale observations, denied permissions and untrusted instructions before enabling real control.
