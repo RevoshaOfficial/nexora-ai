@@ -1168,6 +1168,8 @@ def normalize_for_deny(text: str) -> str:
     )
     done = []
     for r in readings:
+        # $@ and $* expand to no arguments when the shell has none, so rm$@ is rm.
+        r = re.sub(r"""(^|[^"'])\$(?:[@*]|\{[@*]\})""", r"\1", r)
         r = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", r)
         # The shell drops a backslash before a letter or digit: s\udo runs sudo.
         done.append(re.sub(r"\\(?=[A-Za-z0-9])", "", r))
