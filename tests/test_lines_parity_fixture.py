@@ -218,9 +218,15 @@ def test_element_tables_and_stores_are_the_same():
         assert _jsonable(got) == case["out"], case["in"]
 
 
-def test_event_plans_and_mappings_are_the_same():
+def test_event_plans_and_mappings_are_the_same(monkeypatch):
     from freefall.act import events
     from freefall.act.mapping import Mapping
+
+    # The parity fixture is generated from the macOS event descriptions.  The
+    # production code intentionally emits native virtual-key codes on Windows,
+    # so compare this cross-platform fixture using its source platform rather
+    # than the host running the test.
+    monkeypatch.setattr(events.sys, "platform", "darwin")
 
     act = fixture()["act"]
     assert len(act["plans"]) >= 40
