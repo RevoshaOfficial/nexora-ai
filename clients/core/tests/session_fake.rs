@@ -998,6 +998,34 @@ fn background_off_target_window_refusals_get_distinct_local_hints() {
 }
 
 #[test]
+fn say_replies_are_spoken_unless_tts_is_off_and_escape_stops_speech() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    brain.say(ev::SAY, json!({"text": "Opening the page"}));
+    c.pump(T).unwrap();
+    brain.say(ev::SAY, json!({"text": "Done"}));
+    c.pump(T).unwrap();
+    assert_eq!(*h.spoken.borrow(), ["Opening the page", "Done"]);
+    assert_eq!(c.said, ["Opening the page", "Done"]);
+
+    // A new request silences any reply still being spoken.
+    c.send_text("next request").unwrap();
+    assert_eq!(*h.speech_stops.borrow(), 1);
+
+    // Esc twice stops everything, including speech.
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.on_user_event(esc(1.3)).unwrap(), Decision::KillAll);
+    assert_eq!(*h.speech_stops.borrow(), 2);
+
+    // `--tts off`: answered on screen only, never sent to the speech backend.
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    c.cfg.speak = false;
+    brain.say(ev::SAY, json!({"text": "Silent reply"}));
+    c.pump(T).unwrap();
+    assert_eq!(c.said, ["Silent reply"]);
+    assert!(h.spoken.borrow().is_empty());
+}
+
+#[test]
 fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures() {
     let windows = "freefall-windows/0.1";
     for (client, mode, error) in [
