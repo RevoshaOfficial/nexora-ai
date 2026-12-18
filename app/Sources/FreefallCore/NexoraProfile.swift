@@ -1,12 +1,17 @@
 import Foundation
 
 /// Names used by both packaged builds and unbundled development launches.
-/// No fallback to the running process's defaults or to a Freefall installation.
+/// Never use another process’s default domain for Nexora preferences.
 public enum NexoraProfile {
     public static let identifier = "ai.nexora.app"
     public static let name = "Nexora AI"
 
     public static func preferences(testID: UUID? = nil) -> UserDefaults {
+        // Foundation rejects an explicit suite named after the current bundle.
+        // Only the packaged Nexora app owns this standard domain.
+        if testID == nil, Bundle.main.bundleIdentifier == identifier {
+            return .standard
+        }
         let suite = identifier + (testID.map { ".tests." + $0.uuidString } ?? "")
         guard let store = UserDefaults(suiteName: suite) else {
             preconditionFailure("Cannot open the Nexora AI preferences domain.")
