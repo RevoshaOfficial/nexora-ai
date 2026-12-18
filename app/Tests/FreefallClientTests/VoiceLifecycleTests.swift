@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import FreefallClient
@@ -36,5 +37,35 @@ import Testing
         session.stopLive()
         session.close()
         #expect(session.connection.onMedia == nil)
+    }
+}
+
+
+@Suite struct StreamingPCMTests {
+    @Test(arguments: [32_000, 44_100, 48_000, 88_200, 96_000])
+    func splittingTheSignalDoesNotChangeSamples(_ rate: Int) throws {
+        let fmt = try #require(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1))
+        func render(_ block: Int, frequency: Double) throws -> [Int16] {
+            let converter = try #require(PCMConverter(from: fmt))
+            let buf = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(block)))
+            let samples = try #require(buf.floatChannelData)[0]
+            var result = [Int16]()
+            for start in stride(from: 0, to: rate, by: block) {
+                let size = min(block, rate - start)
+                buf.frameLength = AVAudioFrameCount(size)
+                for i in 0..<size {
+                    samples[i] = 0.5 * Float(sin(2 * .pi * frequency * Double(start + i) / Double(rate)))
+                }
+                result += converter.convert(buf)
+            }
+            return result
+        }
+        let continuous = try render(rate, frequency: 440)
+        #expect(continuous.count == 24_000)
+        let fragmented = try render(1019, frequency: 440)
+        #expect(continuous == fragmented)
+        #expect(AudioLevel.rms(continuous) > 0.33)
+        let ultrasonic = try render(1024, frequency: 15_000)
+        #expect(AudioLevel.rms(Array(ultrasonic.dropFirst(100))) < 0.01)
     }
 }
