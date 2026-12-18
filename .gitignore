@@ -15,3 +15,18 @@ build/
 dist/
 .pytest_cache/
 *.sqlite
+
+# Local developer data and distribution material
+.nexora-local/
+*.p12
+*.p8
+*.key
+*.mobileprovision
+*.keychain-db
+*.dmg
+*.app/
+*.xcarchive/
+*.xcuserstate
+*.sqlite-wal
+*.sqlite-shm
+*.jsonl.local

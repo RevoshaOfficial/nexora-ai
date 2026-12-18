@@ -6,3 +6,9 @@
 - Archived the supplied Freefall 0.3.0 source at [8fc22dd](https://github.com/walidboulanouar/freefall/commit/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a). Reconciled it with [two subsequent upstream commits](https://github.com/walidboulanouar/freefall/compare/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a...301ada2acee930cbfc0c39f4c65ed1cbb7081da7) covering a Windows prompt example, tests, README and website.
 - Added project instructions, architecture notes, compatibility planning and a resumable setup checkpoint.
 - Identified an Intel packaging limitation in the upstream DMG script. No Nexora application binary or installer has been released.
+- Fixed privacy mask compositing before JPEG output and added synthetic dual-mask coverage.
+- Deferred the playback graph, stopped session audio on close and added continuous resampling for common microphone rates.
+- Fixed test fixture handling for project paths containing spaces.
+- Added a native menu mark, connecting animation with reduced-motion support, light and dark onboarding colors, an original app icon and initial Nexora UI labels.
+- Verified both Swift debug architectures in one executable. Python runtime bundling and native Apple Silicon execution remain open.
+- Added an audit, privacy boundaries, test instructions, performance measurements, Mac matrix, issue template and development roadmap.

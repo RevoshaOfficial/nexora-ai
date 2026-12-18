@@ -1,6 +1,8 @@
-# Contributing
+# Contributing to Nexora AI
 
-Thanks for helping. A few rules keep this project safe to run on people's machines.
+Read [AGENTS.md](AGENTS.md), [project status](PROJECT_STATUS.md) and the [verification guide](TESTING.md). Start a focused branch from development and submit a pull request back to development. Maintain the MIT notice, review the staged diff and use conventional commit subjects such as `fix(voice): preserve interrupted audio`. Describe the OS, CPU, tests, skips, performance impact and privacy boundaries. Keep every example synthetic and redact diagnostics. Follow [SECURITY.md](SECURITY.md) for vulnerabilities.
+
+The project currently prioritizes Mac development. Windows sections document inherited tooling. See [compatibility](COMPATIBILITY.md) before installing dependencies on Intel. Use a fresh isolated environment. Do not install over a personal Freefall app.
 
 ## Setup
 
