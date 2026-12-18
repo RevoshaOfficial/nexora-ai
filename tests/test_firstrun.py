@@ -187,6 +187,32 @@ class _Run:
         return SimpleNamespace(returncode=0 if self.has_key else 44, stdout="")
 
 
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        (None, "ai.nexora.app"),
+        ("ai.freefall.test", "ai.freefall.test"),
+        ("ai.freefall.tests", "ai.freefall.tests"),
+        ("ai.nexora.tests.fixture", "ai.nexora.tests.fixture"),
+        ("ai.freefall.app", None),
+        ("AI.Freefall.App", None),
+        ("", None),
+        ("unrelated.service", None),
+    ],
+)
+def test_doctor_isolates_nexora_credentials(monkeypatch, override, expected):
+    if override is None:
+        monkeypatch.delenv("FREEFALL_KEYCHAIN_SERVICE", raising=False)
+    else:
+        monkeypatch.setenv("FREEFALL_KEYCHAIN_SERVICE", override)
+    run = _Run("OpenRouter", False)
+    assert app_selection(run) == ("OpenRouter", False if expected else None)
+    probes = [args for args in run.calls if args[0].endswith("/security")]
+    assert probes == (
+        [["/usr/bin/security", "find-generic-password", "-s", expected, "-a", "OPENROUTER_API_KEY"]] if expected else []
+    )
+
+
 def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("FREEFALL_KEYCHAIN_SERVICE", "ai.freefall.test")
