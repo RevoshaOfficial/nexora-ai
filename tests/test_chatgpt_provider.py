@@ -45,6 +45,23 @@ def _ignore_real_codex_install(monkeypatch):
     monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [d for d in real(home) if d.startswith(str(home))])
 
 
+def write_stub(exe: Path, settings: Path) -> None:
+    """The stub uses only the standard library. Resolve venv symlinks so a
+    workspace containing spaces cannot truncate the interpreter shebang."""
+    interpreter = Path(sys.executable).resolve()
+    if any(c.isspace() for c in str(interpreter)):
+        alias = exe.with_name("stub-python")
+        alias.symlink_to(interpreter)
+        interpreter = alias
+    exe.write_text(
+        f"#!{interpreter} -I\nimport json, os, runpy\n"
+        f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
+        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+
+
 @pytest.fixture
 def codex(tmp_path, monkeypatch):
     """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
@@ -56,13 +73,7 @@ def codex(tmp_path, monkeypatch):
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
     log = tmp_path / "codex.jsonl"
-    exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy\n"
-        f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
-        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
-        encoding="utf-8",
-    )
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    write_stub(exe, settings)
 
     def mode(value):
         settings.write_text(json.dumps({"CODEX_STUB_LOG": str(log), "CODEX_STUB_MODE": value}), encoding="utf-8")
