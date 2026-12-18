@@ -29,14 +29,21 @@ import Testing
 }
 
 @MainActor
-@Test func updateMenuFollowsThePhase() {
+@Test func previewDoesNotStartAnUntrustedUpdater() {
     let suite = "ai.freefall.app.update-menu-tests"
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
     let u = UpdateController(state: AppState(store: store), appURL: URL(fileURLWithPath: "/nonexistent/Freefall.app"),
                              current: "0.2.0")
-    #expect(u.menuTitle == "Check for Updates…" && u.menuEnabled)
+    #expect(u.menuTitle == "Updates unavailable in this preview")
+    #expect(!u.menuEnabled)
+    #expect(u.runner() == nil)
+    u.state.updateDaily = true
+    u.dailyTick()
+    u.check(.user)
+    #expect(u.phase == .idle)
+    #expect(u.lastCheck == nil)
 }
 
 @MainActor
