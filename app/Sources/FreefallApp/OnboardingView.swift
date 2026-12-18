@@ -195,11 +195,12 @@ struct OnboardingView: View {
         }
     }
 
-    /// "Freefall" and the three steps, as pills. The step in progress is
+    /// The wordmark and the three steps, as pills. The step in progress is
     /// filled; finished ones carry a check (never colour alone).
     var topBar: some View {
         HStack(spacing: 12) {
-            Text("Freefall").font(.system(.title3, weight: .bold)).foregroundStyle(OB.ink)
+            NexoraMark(size: 20)
+            Text(NexoraBrand.name).font(.system(.title3, weight: .bold)).foregroundStyle(OB.ink)
                 .accessibilityHidden(true)
             Spacer()
             HStack(spacing: 2) {

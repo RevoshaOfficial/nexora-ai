@@ -5,13 +5,40 @@ import SwiftUI
 typealias P = Theme.Palette
 typealias T = Theme.Typography
 
-/// The Drop as a brand mark.
-struct DropMark: View {
-    var size: CGFloat = 16
+/// A compact ribbon N. The menu uses the same path as a monochrome template.
+enum NexoraBrand {
+    static let name = "Nexora AI"
+    static let tagline = "Your voice. Your screen. Your AI."
+
+    static func ribbon(in rect: CGRect) -> CGPath {
+        let p = CGMutablePath()
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+        }
+        p.move(to: point(0.14, 0.84))
+        p.addLine(to: point(0.14, 0.16))
+        p.addLine(to: point(0.86, 0.84))
+        p.addLine(to: point(0.86, 0.16))
+        return p.copy(strokingWithWidth: rect.width * 0.23, lineCap: .round, lineJoin: .round, miterLimit: 1)
+    }
+}
+
+struct NexoraMark: View {
+    let size: CGFloat
+    var connecting = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        DropShape().fill(Theme.Gradient.body(for: .idle))
-            .overlay(DropShape().stroke(.white.opacity(0.9), lineWidth: 1))
+        let blue = scheme == .dark ? Color(red: 0.27, green: 0.70, blue: 1) : Color(red: 0.02, green: 0.30, blue: 0.95)
+        let violet = scheme == .dark ? Color(red: 0.80, green: 0.62, blue: 1) : Color(red: 0.42, green: 0.16, blue: 0.85)
+        let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        Path(NexoraBrand.ribbon(in: bounds))
+            .fill(LinearGradient(colors: [blue, violet], startPoint: .bottomLeading, endPoint: .topTrailing))
             .frame(width: size, height: size)
+            .phaseAnimator(connecting && !reduceMotion ? [1.0, 0.54] : [1.0]) { view, opacity in
+                view.opacity(opacity)
+            } animation: { _ in .easeInOut(duration: 0.7) }
             .accessibilityHidden(true)
     }
 }
