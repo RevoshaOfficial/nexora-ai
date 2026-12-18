@@ -2,6 +2,7 @@
 
 import signal
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -33,8 +34,12 @@ def test_install_reports_failed_partial_file_cleanup(folder, monkeypatch, capsys
     first = next(iter(local_speech.MODELS[SPEC].files))
     (folder / (first + ".part")).mkdir()
     monkeypatch.setattr(local_speech, "other_copies", lambda: [])
-    monkeypatch.setattr(local_speech.httpx.Client, "stream", lambda *a, **kw: denied())
+    # Even constructing a real client can load the host proxy configuration.
+    client = Mock(spec=local_speech.httpx.Client)
+    client.stream.side_effect = PermissionError("in use")
+    monkeypatch.setattr(local_speech.httpx, "Client", lambda **kwargs: client)
     assert main(["speech-model", "install", SPEC]) == 1
+    client.stream.assert_called_once()
     assert capsys.readouterr().out.startswith("error Cannot save")
 
 
