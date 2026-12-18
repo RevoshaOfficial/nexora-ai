@@ -87,7 +87,7 @@ import Testing
 
     @Test func aTimeoutStopsTheWholeProcessGroup() throws {
         let pidFile = root + "/child.pid"
-        try fake("claude", "sleep 30 &\necho $! > \(pidFile)\nwait")
+        try fake("claude", "sleep 30 &\necho $! > child.pid\nwait")
         var leader: pid_t = 0
         let r = CLIProbe.run(bin + "/claude", [], environment: ["PATH": "/usr/bin:/bin"], directory: root, timeout: 1,
                              onStart: { leader = $0 })
@@ -98,7 +98,7 @@ import Testing
 
     @Test func aChildLeftBehindAfterANormalExitIsStoppedToo() throws {
         let pidFile = root + "/child.pid"
-        try fake("codex", "sleep 30 &\necho $! > \(pidFile)\necho 'Logged in using ChatGPT'\nexit 0")
+        try fake("codex", "sleep 30 &\necho $! > child.pid\necho 'Logged in using ChatGPT'\nexit 0")
         let start = Date()
         let r = CLIProbe.run(bin + "/codex", ["login", "status"], environment: ["PATH": "/usr/bin:/bin"],
                              directory: root, timeout: 5)
