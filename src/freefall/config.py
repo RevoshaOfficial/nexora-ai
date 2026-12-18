@@ -1,6 +1,6 @@
 """Typed configuration from TOML + environment + CLI overrides.
 
-Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
+Lookup order (later wins): defaults, user config (nexora-ai on Mac, freefall elsewhere),
 ./freefall.toml, environment (FREEFALL_*), CLI flags. The
 working-directory file may not set keys, endpoints or safety settings
 (CWD_CONFIG_UNTRUSTED).
@@ -69,9 +69,16 @@ FREEFALL_ENVS = {
 # A config file is a page of settings, not a data file: cap what is read so a
 # path that is a device or a runaway file cannot be pulled into memory.
 MAX_CONFIG_BYTES = 1024 * 1024
+
+
+def default_data_directory() -> Path:
+    """Service data and the control endpoint share a private Mac-specific root."""
+    return Path.home() / (".nexora-ai" if sys.platform == "darwin" else ".freefall")
+
+
 CWD_CONFIG = Path("freefall.toml")
 CONFIG_PATHS = [
-    Path.home() / ".config" / "freefall" / "config.toml",
+    Path.home() / ".config" / ("nexora-ai" if sys.platform == "darwin" else "freefall") / "config.toml",
     CWD_CONFIG,
 ]
 # A config file in the working directory can ride along with a cloned repo.
@@ -288,7 +295,7 @@ class Config:
     # storage
     runs_dir: str = "runs"
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
-    data_dir: str = str(Path.home() / ".freefall")
+    data_dir: str = field(default_factory=lambda: str(default_data_directory()))
     # Per-app notes (data_dir/app-notes.json, `freefall notes`): sent to the
     # model only for the app they are written for. False: never sent. A
     # client can turn them off per session (session.create `app_notes: false`).
