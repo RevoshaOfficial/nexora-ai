@@ -24,7 +24,7 @@ import SwiftUI
 /// window (rendered from the app's own views, not a screen capture). Exits 0
 /// when the dry run finished.
 enum SelfTest {
-    static let suite = "ai.freefall.app.selftest"
+    static let suite = "ai.nexora.app.selftest"
     static var keep: [AnyObject] = []
     static var started = Date()
     static var result: [String: Any] = [:]
@@ -38,6 +38,7 @@ enum SelfTest {
         store.set("ws://127.0.0.1:\(port)/v1/session", forKey: "brainURL")
         store.set("Demo", forKey: "provider")  // never the first-model pick: no key lookup, no Codex, no Ollama
         AppState.store = store
+        KeychainStore.service = "ai.nexora.tests.selftest"
         AppState.memoryDirectory = out.appendingPathComponent("memory", isDirectory: true)
         HistoryStore.enabled = false
 

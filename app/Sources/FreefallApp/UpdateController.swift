@@ -4,7 +4,7 @@ import FreefallCore
 
 /// "Check for Updates..." and the opt-in daily check (design: src/freefall/update.py).
 ///
-/// Flow: check (one GET, in the brain), then "Freefall X is available (you
+/// Flow: check (one GET, in the brain), then "Nexora AI X is available (you
 /// have Y). Download?", download with progress in the menu (the brain checks
 /// the signed manifest and SHA-256), stage and check the code signature, then
 /// "Ready. Restart and install?". Two confirmations; never during a task.
@@ -27,16 +27,18 @@ final class UpdateController: NSObject {
     /// The menu item to keep current (title and action), set by the app delegate.
     var changed: () -> Void = {}
     private var timer: Timer?
-    private let work = DispatchQueue(label: "ai.freefall.update")
+    private let work = DispatchQueue(label: "ai.nexora.update")
 
-    /// The app's own folder; a dev or test run sets FREEFALL_UPDATE_PROFILE
+    // No Nexora signing key or installer is shipped in the development preview.
+    static let updatesAvailable = false
+
+    /// The app's own folder; a dev or test run sets NEXORA_UPDATE_PROFILE
     /// so it never touches the real one.
     static var profile: URL {
-        if let p = ProcessInfo.processInfo.environment["FREEFALL_UPDATE_PROFILE"], p.hasPrefix("/") {
+        if let p = ProcessInfo.processInfo.environment["NEXORA_UPDATE_PROFILE"], p.hasPrefix("/") {
             return URL(fileURLWithPath: p)
         }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Freefall")
+        return NexoraProfile.support
     }
 
     init(state: AppState, appURL: URL = Bundle.main.bundleURL,
@@ -51,6 +53,7 @@ final class UpdateController: NSObject {
     /// On launch: count the launch of a just-installed build, watch its brain,
     /// and start the daily timer (which does nothing while the setting is off).
     func start() {
+        guard Self.updatesAvailable else { return }
         installer.recordLaunch(version: current)
         state.brainHealth = { [weak self] ok in self?.brainResult(ok: ok) }
         timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.dailyTick() }
@@ -81,6 +84,7 @@ final class UpdateController: NSObject {
     }
 
     func runner() -> UpdateCheck.Runner? {
+        guard Self.updatesAvailable else { return nil }
         guard let cmd = try? BrainLaunch.pythonCommand(
             UpdateCheck.module, install: BrainProcess.readInstall(), bundlePath: appURL.path,
             uvCandidates: BrainProcess.uvCandidates, exists: { FileManager.default.fileExists(atPath: $0) })
@@ -91,17 +95,19 @@ final class UpdateController: NSObject {
     // MARK: - Menu
 
     var menuTitle: String {
+        guard Self.updatesAvailable else { return "Updates unavailable in this preview" }
         switch phase {
         case .idle: return "Check for Updates…"
         case .checking: return "Checking for Updates…"
-        case .available(let o): return "Download Freefall \(o.version)…"
-        case .downloading(let o, let pct): return "Downloading Freefall \(o.version)… \(pct)%"
-        case .ready(let o, _): return "Restart to Install Freefall \(o.version)…"
+        case .available(let o): return "Download Nexora AI \(o.version)…"
+        case .downloading(let o, let pct): return "Downloading Nexora AI \(o.version)… \(pct)%"
+        case .ready(let o, _): return "Restart to Install Nexora AI \(o.version)…"
         case .installing: return "Installing…"
         }
     }
 
     var menuEnabled: Bool {
+        guard Self.updatesAvailable else { return false }
         switch phase {
         case .checking, .downloading, .installing: return false
         default: return true
@@ -123,6 +129,7 @@ final class UpdateController: NSObject {
     // MARK: - Steps
 
     func check(_ trigger: UpdateCheck.Trigger) {
+        guard Self.updatesAvailable else { return }
         guard phase == .idle, UpdateCheck.shouldCheck(trigger, dailyOptIn: state.updateDaily, lastCheck: lastCheck) else { return }
         guard let r = runner() else {
             if trigger == .user { fail(BrainLaunch.notInstalledMessage, releases: nil) }
@@ -151,7 +158,7 @@ final class UpdateController: NSObject {
         case .notifyOnly:
             if case .available(let o) = outcome {
                 phase = .available(o)
-                state.updateNote = "Freefall \(o.version) is available (you have \(o.current))."
+                state.updateNote = "Nexora AI \(o.version) is available (you have \(o.current))."
             }
         case .tellUser(let words):
             switch outcome {
@@ -166,14 +173,14 @@ final class UpdateController: NSObject {
 
     func askToDownload(_ o: UpdateCheck.Offer) {
         state.updateNote = nil
-        let a = alert("Freefall \(o.version) is available (you have \(o.current)). Download?",
+        let a = alert("Nexora AI \(o.version) is available (you have \(o.current)). Download?",
                       "\(ByteCountFormatter.string(fromByteCount: o.asset.size, countStyle: .file)) from GitHub. "
-                      + "Freefall checks its signature before anything is installed.",
+                      + "Nexora AI checks its signature before anything is installed.",
                       buttons: ["Download", "Later", "Release notes"])
         switch a {
         case .alertFirstButtonReturn: download(o)
         case .alertThirdButtonReturn: if let u = o.notesURL { NSWorkspace.shared.open(u) }
-        default: break  // Later: stays in the menu as "Download Freefall X…"
+        default: break  // Later: stays in the menu as "Download Nexora AI X…"
         }
     }
 
@@ -217,7 +224,7 @@ final class UpdateController: NSObject {
     }
 
     func askToRestart(_ o: UpdateCheck.Offer, _ s: UpdateInstaller.Staged) {
-        var info = "Freefall \(o.version) is downloaded and verified. Freefall quits and opens again."
+        var info = "Nexora AI \(o.version) is downloaded and verified. Nexora AI quits and opens again."
         if let note = s.note { info += "\n\n" + note }
         let a = alert("Ready. Restart and install?", info, buttons: ["Restart", "Later"], safeDefault: 1)
         guard a == .alertFirstButtonReturn else { return }
@@ -229,8 +236,9 @@ final class UpdateController: NSObject {
     }
 
     func install(_ s: UpdateInstaller.Staged) {
+        guard Self.updatesAvailable else { return }
         guard !appURL.path.contains("/AppTranslocation/") else {
-            return fail("macOS is running Freefall from a temporary copy. Move Freefall to Applications, open it "
+            return fail("macOS is running Nexora AI from a temporary copy. Move Nexora AI to Applications, open it "
                         + "from there, then check again.", releases: nil)
         }
         phase = .installing
@@ -268,9 +276,10 @@ final class UpdateController: NSObject {
     }
 
     func askToRollback() {
+        guard Self.updatesAvailable else { return }
         guard let old = installer.rollbackVersion else { return }
-        let a = alert("Go back to Freefall \(old)?",
-                      "Freefall \(current)'s brain did not start twice in a row. Going back restores the version you "
+        let a = alert("Go back to Nexora AI \(old)?",
+                      "Nexora AI \(current)'s brain did not start twice in a row. Going back restores the version you "
                       + "had before the update.", buttons: ["Go back to \(old)", "Keep \(current)"], safeDefault: 1)
         guard a == .alertFirstButtonReturn else { return }
         if case .waitForTask(let why) = UpdateCheck.installGate(taskRunning: taskRunning) { return tell(why, releases: nil) }
@@ -288,7 +297,7 @@ final class UpdateController: NSObject {
     // MARK: - Words
 
     func fail(_ words: String, releases: URL?) {
-        if alert("Freefall could not update", words, buttons: releases == nil ? ["OK"] : ["OK", "View releases"])
+        if alert("Nexora AI could not update", words, buttons: releases == nil ? ["OK"] : ["OK", "View releases"])
             == .alertSecondButtonReturn, let releases {
             NSWorkspace.shared.open(releases)
         }

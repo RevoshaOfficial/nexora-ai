@@ -7,7 +7,7 @@ import SwiftUI
 /// design can be checked against the mock. No brain, no microphone, no prompts.
 enum Shots {
     static var keep: [AnyObject] = []
-    static let suite = "ai.freefall.app.shots"
+    static let suite = "ai.nexora.app.shots"
 
     /// Sample settings go to a throwaway suite. They used to go to the user's
     /// own settings: a shot of the dry-run page left the real install on the
@@ -16,6 +16,10 @@ enum Shots {
         guard let store = given ?? UserDefaults(suiteName: suite) else { exit(2) }
         if given == nil { store.removePersistentDomain(forName: suite) }
         AppState.store = store
+        if given == nil {
+            KeychainStore.service = "ai.nexora.tests.shots"
+            AppState.memoryDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        }
         HistoryStore.enabled = false
     }
 

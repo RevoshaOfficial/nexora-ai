@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let appMenu = NSMenu()
         updateItem.target = updates
         updateItem.action = #selector(UpdateController.menuAction)
-        appMenu.addItem(updateItem)
+        if UpdateController.updatesAvailable { appMenu.addItem(updateItem) }
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Nexora AI", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // Apps a crashed or killed run asked for their accessibility tree go back first.
-        try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         SecureFieldMask.manualStateFile = UpdateController.profile.appendingPathComponent("manual-accessibility.json")
         SecureFieldMask.restoreAfterCrash()
         let u = UpdateController(state: state)
@@ -369,13 +369,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func statusMenu() -> NSMenu {
         let m = NSMenu()
         m.autoenablesItems = false
-        if let u = updates {
+        if UpdateController.updatesAvailable, let u = updates {
             let check = NSMenuItem(title: u.menuTitle, action: #selector(UpdateController.menuAction), keyEquivalent: "")
             check.target = u
             check.isEnabled = u.menuEnabled
             m.addItem(check)
             if let old = u.installer.rollbackVersion {
-                let back = NSMenuItem(title: "Go back to Freefall \(old)…", action: #selector(UpdateController.rollbackAction),
+                let back = NSMenuItem(title: "Go back to Nexora AI \(old)…", action: #selector(UpdateController.rollbackAction),
                                       keyEquivalent: "")
                 back.target = u
                 m.addItem(back)
@@ -525,10 +525,14 @@ final class Hotkey {
 // MARK: - Entry
 
 let argv = CommandLine.arguments
-let app = NSApplication.shared
-if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
+// Offline rendering does not need to register a desktop application.
+if let i = argv.firstIndex(of: "--render-onboarding") {
+    guard i + 1 < argv.count, !argv[i + 1].isEmpty else { exit(2) }
     exit(MainActor.assumeIsolated { OnboardingRender.run(to: argv[i + 1]) } ? 0 : 1)
-} else if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
+}
+
+let app = NSApplication.shared
+if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
     Shots.run(name: argv[i + 1], argv: argv)
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])

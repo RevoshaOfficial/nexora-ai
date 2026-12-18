@@ -103,15 +103,14 @@ enum OnboardingRender {
     }
 
     static func run(to dir: String) -> Bool {
-        KeychainStore.service = "ai.freefall.onboarding-render"
-        let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        KeychainStore.service = "ai.nexora.tests.onboarding-render"
         let out = URL(fileURLWithPath: dir)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         // Settings in a throwaway suite, removed afterwards: the user's own are never read or written.
         guard let store = UserDefaults(suiteName: suite) else { return false }
         store.removePersistentDomain(forName: suite)
         AppState.store = store
+        AppState.memoryDirectory = out.appendingPathComponent("sample-memory", isDirectory: true)
         HistoryStore.enabled = false
         defer { store.removePersistentDomain(forName: suite) }
         let state = AppState.shared
@@ -121,7 +120,6 @@ enum OnboardingRender {
                 reset(state)
                 shot.setup(state)
                 let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-                app.appearance = appearance
                 let view = OnboardingView(state: state, flow: .walked(to: shot.step), guide: shot.guide,
                                           previewGrants: shot.grants, speechPreview: shot.speech,
                                           keyCheck: shot.keyCheck, manualOpen: shot.manualOpen)
@@ -144,5 +142,5 @@ enum OnboardingRender {
         return ok
     }
 
-    static let suite = "ai.freefall.app.onboarding-render"
+    static let suite = "ai.nexora.app.onboarding-render"
 }
