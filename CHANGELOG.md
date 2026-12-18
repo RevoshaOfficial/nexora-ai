@@ -12,3 +12,4 @@
 - Added a native menu mark, connecting animation with reduced-motion support, light and dark onboarding colors, an original app icon and initial Nexora UI labels.
 - Verified both Swift debug architectures in one executable. Python runtime bundling and native Apple Silicon execution remain open.
 - Added an audit, privacy boundaries, test instructions, performance measurements, Mac matrix, issue template and development roadmap.
+- Separated Swift credential queries and Python Keychain diagnostics from the Freefall provider service. Added dummy credential tests and rejected unrecognized service overrides.

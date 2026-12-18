@@ -4,7 +4,7 @@ Updated 18 December 2026. Track verification in [PROJECT_STATUS.md](PROJECT_STAT
 
 | Priority | Issue | Required evidence to close |
 | --- | --- | --- |
-| Release blocker | Desktop identity is partial. Bundle and runtime identifiers, credentials, storage, some visible labels, installer and update paths still refer to Freefall. | A separate, tested profile must never read or overwrite Freefall data or reuse its approvals. Verify side-by-side launch, upgrade and rollback. |
+| Release blocker | Desktop identity is partial. The Keychain service is separate in source. Bundle and runtime identifiers, preferences, storage, some visible labels, installer and update paths still refer to Freefall. | A separate, tested profile must never read or overwrite Freefall data or reuse its approvals. Verify side-by-side launch, upgrade and rollback. |
 | Release blocker | The project name has potential collisions. | Complete an appropriate name and mark review before distribution. |
 | Release blocker | The inherited release pipeline targets Freefall. The DMG runtime is ARM-only and the pinned cryptography 51.0.1 release lacks an Intel Mac wheel in the reviewed package index. | Supply a verified native dependency build for each supported architecture. Check hashes, notices, signatures, updates and notarization. Keep the pin until a reviewed replacement or build exists. |
 | Release blocker | Security findings and CI failures remain open on the imported baseline. | Review code-scanning results, triage affected targets, rerun affected jobs and verify the full dependency, secret and platform gates on the latest revision. |
