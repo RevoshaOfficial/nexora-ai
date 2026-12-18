@@ -179,7 +179,7 @@ def models_root() -> Path:
     if root:
         return Path(root).expanduser()
     if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Freefall/models"
+        return Path.home() / "Library/Application Support/Nexora AI/models"
     return Path.home() / ".freefall/models"
 
 
