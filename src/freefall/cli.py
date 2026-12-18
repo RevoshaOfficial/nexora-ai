@@ -386,10 +386,10 @@ KEY_ENV_FOR = {
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
-# Freefall.app: provider names in Settings -> brain vendor. Keys live in the
-# login Keychain (service ai.freefall.app, account = env var name) and reach
-# only the brain the app starts, as that process's environment.
+# The preview still uses the original defaults domain. Its credentials have a
+# separate service, shared with KeychainStore in the Swift client.
 APP_ID = "ai.freefall.app"
+KEYCHAIN_SERVICE = "ai.nexora.app"
 APP_PROVIDERS = {
     "openrouter": "openrouter",
     "openai": "openai",
@@ -406,8 +406,13 @@ APP_PROVIDERS = {
 APP_KEYS_ENV = "FREEFALL_APP_KEYS"
 
 
-def app_keychain_service() -> str:
-    return os.environ.get("FREEFALL_KEYCHAIN_SERVICE") or APP_ID
+def app_keychain_service() -> str | None:
+    override = os.environ.get("FREEFALL_KEYCHAIN_SERVICE")
+    if override is None:
+        return KEYCHAIN_SERVICE
+    if override in {"ai.freefall.test", "ai.freefall.tests"} or override.startswith("ai.nexora.tests."):
+        return override
+    return None
 
 
 def _run_quiet(argv: list[str]):
@@ -432,7 +437,10 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
     account = KEY_ENV_FOR.get(APP_PROVIDERS.get(name.lower(), ""))
     if account is None:
         return name, None
-    k = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
+    service = app_keychain_service()
+    if service is None:
+        return name, None
+    k = run(["/usr/bin/security", "find-generic-password", "-s", service, "-a", account])
     return name, (None if k is None else k.returncode == 0)
 
 
