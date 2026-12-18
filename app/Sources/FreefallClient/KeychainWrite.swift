@@ -9,17 +9,42 @@ public enum KeychainWrite {
     }
 }
 
-/// API keys live in the login Keychain as generic passwords (service
-/// `ai.freefall.app`, account = the env var name). They are never read back
-/// into the UI, only "Saved in Keychain", and never written to files.
-/// `FREEFALL_KEYCHAIN_SERVICE` points tests at a throwaway service.
+/// Only the launched service receives the selected provider keys. Never fall back
+/// to a Freefall login item, even if an inherited environment override requests it.
 public enum KeychainStore {
-    public static var service = ProcessInfo.processInfo.environment["FREEFALL_KEYCHAIN_SERVICE"] ?? "ai.freefall.app"
+    private static let appService = "ai.nexora.app"
+
+    // Keep the test wrapper and CLI in sync. Invalid overrides disable Keychain access.
+    static func configuredService(_ override: String?) -> String? {
+        guard let override else { return appService }
+        if override == "ai.freefall.test" || override == "ai.freefall.tests"
+            || override.hasPrefix("ai.nexora.tests.") { return override }
+        return nil
+    }
+
+    public static var service = configuredService(ProcessInfo.processInfo.environment["FREEFALL_KEYCHAIN_SERVICE"]) ?? ""
+
+    /// The service constraint is mandatory on every read, write, listing and deletion.
+    static func baseQuery(service: String, account: String? = nil) -> [String: Any]? {
+        let scope: String
+        if service == appService || configuredService(service) != nil {
+            scope = service
+        } else if service.hasPrefix("ai.freefall.test.")
+            || (service.hasPrefix("ai.freefall.") && service.hasSuffix("-tests"))
+            || service == "ai.freefall.onboarding-render" {
+            // Existing in-process tests and the preview renderer set their own labels.
+            scope = "ai.nexora.tests." + service
+        } else {
+            return nil
+        }
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: scope]
+        if let account { query[kSecAttrAccount as String] = account }
+        return query
+    }
 
     @discardableResult
     public static func save(_ value: String, account: String) -> Bool {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: service, kSecAttrAccount as String: account]
+        guard let query = baseQuery(service: service, account: account) else { return false }
         let attributes: [String: Any] = [kSecValueData as String: Data(value.utf8),
                                          kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked]
         return KeychainWrite.save(
@@ -30,31 +55,31 @@ public enum KeychainStore {
 
     /// Only for handing the key to the brain process the app starts; never shown in the UI.
     public static func read(account: String) -> String? {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecAttrAccount as String: account, kSecReturnData as String: true,
-                                kSecMatchLimit as String: kSecMatchLimitOne]
+        guard var q = baseQuery(service: service, account: account) else { return nil }
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
         return String(data: d, encoding: .utf8)
     }
 
     public static func has(account: String) -> Bool {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecAttrAccount as String: account, kSecReturnAttributes as String: true]
+        guard var q = baseQuery(service: service, account: account) else { return false }
+        q[kSecReturnAttributes as String] = true
         return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
     }
 
     @discardableResult
     public static func delete(account: String) -> Bool {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecAttrAccount as String: account]
+        guard let q = baseQuery(service: service, account: account) else { return false }
         return SecItemDelete(q as CFDictionary) == errSecSuccess
     }
 
     /// The account names saved under this app's service (never the values).
     public static func accounts() -> [String] {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitAll]
+        guard var q = baseQuery(service: service) else { return [] }
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitAll
         var out: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
               let items = out as? [[String: Any]] else { return [] }
