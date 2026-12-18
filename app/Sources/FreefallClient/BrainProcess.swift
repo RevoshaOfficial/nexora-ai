@@ -7,7 +7,7 @@ import FreefallCore
 /// only (never arguments, files, logs or the WebSocket), and are read from the
 /// Keychain only when this class starts or checks its own brain: a brain
 /// someone else runs never gets them. Output goes to
-/// ~/Library/Logs/Freefall/brain.log; the three logs before it stay as
+/// ~/Library/Logs/Nexora AI/brain.log; the three logs before it stay as
 /// brain.1.log to brain.3.log (`BrainLogs`). The child exits when the app goes away
 /// (its stdin closes), so a crash never leaves a brain with stale keys behind.
 public final class BrainProcess {
@@ -45,16 +45,14 @@ public final class BrainProcess {
     let queue = DispatchQueue(label: "ai.freefall.brain")
 
     public static var defaultLogURL: URL {
-        let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/Freefall")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = NexoraProfile.logs
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return dir.appendingPathComponent("brain.log")
     }
 
-    /// ~/Library/Application Support/Freefall/brain.json, written by `make app`.
+    /// ~/Library/Application Support/Nexora AI/brain.json. Never discover the legacy install.
     public static var installURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Freefall/brain.json")
+        NexoraProfile.support.appendingPathComponent("brain.json")
     }
 
     public static func readInstall() -> BrainLaunch.Install? {
