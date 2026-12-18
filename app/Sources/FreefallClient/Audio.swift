@@ -1,3 +1,4 @@
+import Accelerate
 import AudioToolbox
 import AVFoundation
 import Combine
@@ -6,9 +7,15 @@ import Foundation
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
 public final class PCMConverter {
     public static let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
-    let converter: AVAudioConverter
+    private let converter: AVAudioConverter?
+    private let stream: SpeechResampler?
 
     public init?(from input: AVAudioFormat) {
+        stream = SpeechResampler(input)
+        if stream != nil {
+            converter = nil
+            return
+        }
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
         // A discrete microphone layout has no speaker positions for a mono
         // downmix. Core Audio may return full buffers of zeros in that case.
@@ -21,6 +28,9 @@ public final class PCMConverter {
     }
 
     public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
+        guard buffer.frameLength > 0 else { return [] }
+        if let stream { return stream.convert(buffer) }
+        guard let converter, converter.inputFormat == buffer.format else { return [] }
         let ratio = Self.outputFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 32)
         guard let out = AVAudioPCMBuffer(pcmFormat: Self.outputFormat, frameCapacity: capacity) else { return [] }
@@ -260,5 +270,80 @@ public struct MicrophoneAudioWatch: Equatable, Sendable {
         guard now - (lastPCM ?? start) >= timeout else { return false }
         warned = true
         return true
+    }
+}
+
+/// Stateful anti-alias filter for common non-interleaved microphone taps.
+/// On an Intel Mac running macOS 26, AVAudioConverter produced only the first
+/// 2040 samples of a 1 s test signal. Keep sample accounting in integer ticks
+/// across callbacks, including short final buffers and non-integral ratios.
+/// The standard converter still handles uncommon layouts and sample formats.
+private final class SpeechResampler {
+    private static let target = 24_000
+    private let format: AVAudioFormat
+    private let rate: Int
+    private let stereo: Bool
+    private let taps: Int
+    private let tick: Int
+    private let kernels: [[Float]]
+    private var delay: [Float]
+    private var head = 0
+    private var phase = 0
+
+    init?(_ input: AVAudioFormat) {
+        guard input.commonFormat == .pcmFormatFloat32, !input.isInterleaved,
+              let hz = Int(exactly: input.sampleRate), [32_000, 44_100, 48_000, 88_200, 96_000].contains(hz),
+              input.channelCount > 0 else { return nil }
+        let discrete = input.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount)
+        guard input.channelCount <= 2 || discrete else { return nil }
+        format = input
+        rate = hz
+        stereo = !discrete && input.channelCount == 2
+        var a = hz, b = Self.target
+        while b != 0 { (a, b) = (b, a % b) }
+        tick = a
+        // A windowed sinc centered about half a millisecond behind the
+        // latest input. Precompute only the phases reachable at this rate.
+        let half = hz / 2_000
+        let length = 2 * half + 1
+        let cutoff = 10_000.0 / Double(hz)
+        taps = length
+        delay = [Float](repeating: 0, count: length * 2)
+        kernels = (0..<(Self.target / a)).map { index in
+            let fraction = Double(index * a) / Double(Self.target)
+            let row = (0..<length).map { i -> Double in
+                let x = Double(i - half) - fraction
+                let theta = Double.pi * Double(i) / Double(half)
+                let window = 0.42 - 0.5 * cos(theta) + 0.08 * cos(2 * theta)
+                return window * (x == 0 ? 2 * cutoff : sin(2 * .pi * cutoff * x) / (.pi * x))
+            }
+            let gain = row.reduce(0, +)
+            return row.map { Float($0 / gain) }
+        }
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
+        guard buffer.format == format, let channels = buffer.floatChannelData else { return [] }
+        let n = Int(buffer.frameLength)
+        var output = [Int16]()
+        output.reserveCapacity((phase + n * Self.target) / rate)
+        // Duplicate the ring so each vDSP dot product reads contiguous data.
+        delay.withUnsafeMutableBufferPointer { ring in
+            guard let base = ring.baseAddress else { return }
+            for i in 0..<n {
+                let v = stereo ? (channels[0][i] + channels[1][i]) * 0.5 : channels[0][i]
+                head = head == 0 ? taps - 1 : head - 1
+                base[head] = v.isFinite ? v : 0
+                base[head + taps] = base[head]
+                phase += Self.target
+                guard phase >= rate else { continue }
+                phase -= rate
+                var sample: Float = 0
+                vDSP_dotpr(base + head, 1, kernels[phase / tick], 1, &sample, vDSP_Length(taps))
+                let scaled = min(32767, max(-32768, sample * 32768))
+                output.append(Int16(scaled.rounded()))
+            }
+        }
+        return output
     }
 }
