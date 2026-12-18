@@ -5,7 +5,7 @@ Run commands from the repository root. Use a disposable profile, fake providers,
 ## Mac checks
 
 ```sh
-app/scripts/test.sh --no-parallel --filter 'CredentialIsolationTests|KeychainStoreTests|keychainInsertOnlyWhenMissing'
+app/scripts/test.sh --no-parallel --filter 'NexoraProfileTests|CredentialIsolationTests|KeychainStoreTests|keychainInsertOnlyWhenMissing'
 app/scripts/test.sh --no-parallel --filter 'MaskTests|SyntheticExportTests|CaptureStartTests|DisplayMoveTests'
 app/scripts/test.sh --no-parallel --filter 'StreamingPCMTests|VoiceLifecycleTests|MicTapFormatTests|DiscreteMicrophoneTests|ClientTests.ClientTests'
 app/scripts/test.sh --no-parallel
@@ -17,9 +17,29 @@ To inspect synthetic JPEGs with a second decoder, set NEXORA_SYNTHETIC_FIXTURES 
 
 For audio, compare one second of generated tone with the same input split into uneven buffers. Require 24,000 mono output samples, identical boundaries, retained speech-band volume and attenuation of the 15 kHz input. Test silence, channel mapping, interruption, teardown before audio and lost devices. The system voice rendering test needs a working macOS speech service. Launcher tests need local loopback and a provisioned Python environment.
 
+## Local Mac debug archive
+
+Use a fresh scratch directory for each architecture. Run on macOS with the Swift toolchain and the project Python environment. The archive stays under ignored app/build. Never run the inherited installer for this check.
+
+```sh
+build_dir="$(mktemp -d)"
+for arch in x86_64 arm64
+do
+  swift build --package-path app --scratch-path "$build_dir/$arch" \
+    --triple "$arch-apple-macosx14.0" --product FreefallApp || exit 1
+done
+intel="$build_dir/x86_64/x86_64-apple-macosx/debug/FreefallApp"
+arm="$build_dir/arm64/arm64-apple-macosx/debug/FreefallApp"
+.venv/bin/python scripts/build_mac_preview.py --intel "$intel" --arm "$arm" --check-render
+```
+
+The builder checks each input, combines the slices, signs a new bundle ad hoc, writes a ZIP and verifies a fresh extraction. With `--check-render` it runs only the extracted executable’s offline onboarding path and checks 15 pairs of nonblank PNGs with Pillow. It never installs the app or opens an interactive session. Keep extracted bundles outside synced folders that can add Finder metadata. An ad-hoc verification checks integrity only. The archive omits the Python service runtime.
+
+For a synthetic rendering check on Intel, run `"$intel" --render-onboarding "$(mktemp -d)"` and inspect the output directory. Expect 15 light and 15 dark PNGs at 1440 by 1400. Check the packaged renderer separately in a disposable desktop profile. Record the actual files, process outcome and any LaunchServices errors. Do not grant live permissions or start the app in normal mode for this test.
+
 ## Service and project checks
 
-Install the pinned development dependencies in an isolated Python 3.12 environment as described in [CONTRIBUTING.md](CONTRIBUTING.md). Check the imported source location. On macOS, a synced folder can mark a virtual environment's editable-install .pth file hidden. Python skips such files. In that case use the checkout's src directory explicitly for local tests. The service launcher needs a working installation separately.
+Install the pinned development dependencies in an isolated Python 3.12 environment as described in [CONTRIBUTING.md](CONTRIBUTING.md). Check the imported source location. On macOS, a synced folder can mark a virtual environment's editable-install .pth file hidden. Python skips such files. In that case use the checkout's src directory explicitly for local tests. The service launcher needs a working installation separately. Confirm that `.venv/bin/python -IB -c 'import freefall.cli'` succeeds without relying on PYTHONPATH. In the local synced development checkout, a relative link from the ignored virtual environment’s site-packages/freefall to the same checkout’s src/freefall restored the editable import. Never replace an existing installation with a link or ship the development link in a release.
 
 ```sh
 PYTHONPATH="$PWD/src" .venv/bin/python -m pytest -p no:cacheprovider tests/test_firstrun.py -k doctor

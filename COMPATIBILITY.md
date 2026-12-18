@@ -19,6 +19,8 @@ The inherited deployment floor is macOS 14 in app/Package.swift and the app prop
 
 On the Intel development host both Swift debug builds linked. The combined executable passed `lipo <binary> -verify_arch arm64 x86_64`. Both load commands report macOS 14.0 and SDK 26.5. No Apple Silicon code ran on that host. A binary-only installation check for the pinned [cryptography release](https://pypi.org/project/cryptography/51.0.1/#files) found only arm64 Mac wheels. The Intel service still needs a reviewed native build.
 
+The debug archive combines both Swift executables. A fresh extraction passed strict ad-hoc signature checks for both architectures. The bundled icon, license and model selection data matched the sources. It contains no embedded Python runtime. On the Intel host both the extracted executable and the unbundled renderer produced 30 synthetic images. LaunchServices still failed to open the app with error -10827. See [known issues](KNOWN_ISSUES.md).
+
 ## Compatibility decisions
 
 - Keep native APIs behind capability checks. ApplicationNames already falls back to localized bundle resources before macOS 15.4. Before lowering the floor, audit ScreenCaptureKit screenshot and streaming APIs, SwiftUI availability, speech recognition, permissions and Python wheel minima. Disable unavailable features with a reason. Never substitute full screen for private capture.
