@@ -151,7 +151,7 @@ public struct CompanionNotice: Equatable, Sendable {
         }
         return CompanionNotice(
             short: "The brain keeps voice local: Live is off",
-            full: "To use Live, start the brain with a cloud --stt, or set stt in ~/.config/freefall/config.toml. "
+            full: "To use Live, start the brain with a cloud --stt, or set stt in ~/.config/nexora-ai/config.toml. "
                 + "If you just changed Settings > Voice, try again in a moment.")
     }
 }
